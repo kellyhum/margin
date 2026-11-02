@@ -35,6 +35,8 @@ in summary, the core issue is that: saving a link doesn't mean i'll actually go 
 ### proposed tech stack
 - react/ts (frontend)
 - go (logic, organization, auth/magic links/etc)
+- postgresql (database) - supabase
+- python (ml embeddings) - fastapi, etc
 
 ### data entities
 - archive
@@ -57,5 +59,5 @@ in summary, the core issue is that: saving a link doesn't mean i'll actually go 
     - email rollups
  
 ### high level technical architecture
-<img width="899" height="455" alt="image" src="https://github.com/user-attachments/assets/6bc79f12-7884-4794-89d8-f150cd92a45e" />
+<img width="1059" height="447" alt="image" src="https://github.com/user-attachments/assets/b5159e46-4e64-4b48-abcc-59a32171f776" />
 
