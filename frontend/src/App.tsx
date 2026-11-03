@@ -1,122 +1,76 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { useState } from "react";
+import Section from "./components/Section";
+import Link from "./components/Link";
 
-function App() {
-  const [count, setCount] = useState(0)
+type SavedLink = {
+    id: string;
+    title: string;
+    url: string;
+    daysWaiting: number;
+    isRead: boolean;
+};
 
-  return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
+const initialLinks: SavedLink[] = [
+    {
+        id: "a1",
+        title: "A practical guide to speculative decoding",
+        url: "https://blog.example.com/speculative-decoding",
+        daysWaiting: 14,
+        isRead: false,
+    },
+    {
+        id: "a2",
+        title: "KV cache, explained with diagrams",
+        url: "https://notes.example.org/kv-cache",
+        daysWaiting: 5,
+        isRead: false,
+    },
+    {
+        id: "a3",
+        title: "Inference engineering, from first principles",
+        url: "https://example.com/inference-engineering",
+        daysWaiting: 18,
+        isRead: true,
+    },
+];
 
-      <div className="ticks"></div>
+const App = () => {
+    const [links, setLinks] = useState<SavedLink[]>(initialLinks);
 
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
+    /** Flips one link between read and unread. */
+    const toggleRead = (idToToggle: string) => {
+        const updatedLinks = links.map((link) => {
+            if (link.id !== idToToggle) {
+                return link;
+            }
+            return { ...link, isRead: !link.isRead };
+        });
 
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
-}
+        setLinks(updatedLinks);
+    };
 
-export default App
+    return (
+        <main className="mx-auto max-w-190 px-10 py-8">
+            <Section
+                title="tech / ai"
+                linkCount={links.length}
+                description="LLM inference, serving, and model internals."
+            >
+                {links.map((link, i) => (
+                    <Link
+                        key={link.id}
+                        linkNum={i + 1}
+                        linkDesc={link.title}
+                        linkURL={link.url}
+                        linkStatus={
+                            link.isRead ? "read" : `${link.daysWaiting}d`
+                        }
+                        onMarkRead={() => toggleRead(link.id)}
+                    />
+                ))}
+            </Section>
+        </main>
+    );
+};
+
+export default App;
