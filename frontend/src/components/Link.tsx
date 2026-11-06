@@ -1,5 +1,5 @@
-import React from "react";
 import { FiCheck } from "react-icons/fi";
+import ShortcutKey from "./ShortcutKey";
 
 type LinkProps = {
     linkNum: number;
@@ -20,12 +20,6 @@ const getDomain = (url: string): string => {
         return url;
     }
 };
-
-const ShortcutKey = ({ children }: { children: React.ReactNode }) => (
-    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] border border-b-2 border-[#E2E2DF] bg-[#FAFAF9] px-1.25 font-sans text-[11px] font-medium leading-none text-[#55555A]">
-        {children}
-    </kbd>
-);
 
 /** shared styling for open / mark read / move to buttons */
 const hoverButtonStyles =

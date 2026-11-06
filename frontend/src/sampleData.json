@@ -1,0 +1,70 @@
+[
+    {
+        "id": "tech-ai",
+        "title": "tech / ai",
+        "description": "LLM inference, serving, and model internals.",
+        "links": [
+            {
+                "id": "a1",
+                "title": "A practical guide to speculative decoding",
+                "url": "https://blog.example.com/speculative-decoding",
+                "daysWaiting": 14,
+                "isRead": false
+            },
+            {
+                "id": "a2",
+                "title": "KV cache, explained with diagrams",
+                "url": "https://notes.example.org/kv-cache",
+                "daysWaiting": 5,
+                "isRead": false
+            },
+            {
+                "id": "a3",
+                "title": "Inference engineering, from first principles",
+                "url": "https://example.com/inference-engineering",
+                "daysWaiting": 18,
+                "isRead": true
+            }
+        ]
+    },
+    {
+        "id": "career",
+        "title": "career",
+        "links": [
+            {
+                "id": "b1",
+                "title": "Writing a design doc people actually read",
+                "url": "https://newsletter.example.com/design-docs",
+                "daysWaiting": 21,
+                "isRead": false
+            },
+            {
+                "id": "b2",
+                "title": "How to pick your next team",
+                "url": "https://example.com/next-team",
+                "daysWaiting": 2,
+                "isRead": false
+            }
+        ]
+    },
+    {
+        "id": "life-friendships",
+        "title": "life / friendships",
+        "links": [
+            {
+                "id": "c1",
+                "title": "Staying close to long-distance friends",
+                "url": "https://essays.example.net/long-distance-friends",
+                "daysWaiting": 9,
+                "isRead": false
+            },
+            {
+                "id": "c2",
+                "title": "The friendship recession, in numbers",
+                "url": "https://example.org/friendship-recession",
+                "daysWaiting": 12,
+                "isRead": true
+            }
+        ]
+    }
+]

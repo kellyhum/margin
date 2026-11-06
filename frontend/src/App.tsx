@@ -1,6 +1,8 @@
 import { useState } from "react";
 import Section from "./components/Section";
 import Link from "./components/Link";
+import Footer from "./components/Footer";
+import sampleData from "./sampleData.json";
 
 type SavedLink = {
     id: string;
@@ -10,65 +12,54 @@ type SavedLink = {
     isRead: boolean;
 };
 
-const initialLinks: SavedLink[] = [
-    {
-        id: "a1",
-        title: "A practical guide to speculative decoding",
-        url: "https://blog.example.com/speculative-decoding",
-        daysWaiting: 14,
-        isRead: false,
-    },
-    {
-        id: "a2",
-        title: "KV cache, explained with diagrams",
-        url: "https://notes.example.org/kv-cache",
-        daysWaiting: 5,
-        isRead: false,
-    },
-    {
-        id: "a3",
-        title: "Inference engineering, from first principles",
-        url: "https://example.com/inference-engineering",
-        daysWaiting: 18,
-        isRead: true,
-    },
-];
+type Collection = {
+    id: string;
+    title: string;
+    description?: string;
+    links: SavedLink[];
+};
 
 const App = () => {
-    const [links, setLinks] = useState<SavedLink[]>(initialLinks);
+    const [collections, setCollections] = useState<Collection[]>(sampleData);
 
-    /** Flips one link between read and unread. */
     const toggleRead = (idToToggle: string) => {
-        const updatedLinks = links.map((link) => {
-            if (link.id !== idToToggle) {
-                return link;
-            }
-            return { ...link, isRead: !link.isRead };
+        const updatedCollections = collections.map((collection) => {
+            const updatedLinks = collection.links.map((link) => {
+                if (link.id !== idToToggle) {
+                    return link;
+                }
+                return { ...link, isRead: !link.isRead };
+            });
+            return { ...collection, links: updatedLinks };
         });
 
-        setLinks(updatedLinks);
+        setCollections(updatedCollections);
     };
 
     return (
-        <main className="mx-auto max-w-190 px-10 py-8">
-            <Section
-                title="tech / ai"
-                linkCount={links.length}
-                description="LLM inference, serving, and model internals."
-            >
-                {links.map((link, i) => (
-                    <Link
-                        key={link.id}
-                        linkNum={i + 1}
-                        linkDesc={link.title}
-                        linkURL={link.url}
-                        linkStatus={
-                            link.isRead ? "read" : `${link.daysWaiting}d`
-                        }
-                        onMarkRead={() => toggleRead(link.id)}
-                    />
-                ))}
-            </Section>
+        <main className="mx-auto flex min-h-screen max-w-190 flex-col gap-8 px-10 py-8">
+            {collections.map((collection) => (
+                <Section
+                    key={collection.id}
+                    title={collection.title}
+                    linkCount={collection.links.length}
+                    description={collection.description}
+                >
+                    {collection.links.map((link, i) => (
+                        <Link
+                            key={link.id}
+                            linkNum={i + 1}
+                            linkDesc={link.title}
+                            linkURL={link.url}
+                            linkStatus={
+                                link.isRead ? "read" : `${link.daysWaiting}d`
+                            }
+                            onMarkRead={() => toggleRead(link.id)}
+                        />
+                    ))}
+                </Section>
+            ))}
+            <Footer />
         </main>
     );
 };

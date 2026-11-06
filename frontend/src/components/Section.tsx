@@ -1,10 +1,10 @@
-import React from "react";
+import type { ReactNode } from "react";
 
 type SectionProps = {
     title: string;
     linkCount: number;
     description?: string;
-    children: React.ReactNode;
+    children: ReactNode;
 };
 
 const Section = ({ title, linkCount, description, children }: SectionProps) => {
