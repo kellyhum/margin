@@ -1,5 +1,5 @@
-# backlog
+# margin
 
 wip
 
-a faster and more organized link archiver
+a bookmarks reading queue that picks what fits your free time

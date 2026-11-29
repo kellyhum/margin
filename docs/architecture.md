@@ -1,63 +1,80 @@
 # architecture
+
 > problem statement, user workflow, components
 
 ### problem
-- my bookmarks bar has turned into a collection of "things that i want to read" rather than "things that i actually use and need to come back to frequently"
-    - this meant that i now have a huge, *slightly overwhelming* list of links that i *haven't read*
-        - these links are also oftentimes *unrelated* - e.g. when you go down a rabbithole and bounce between tech/career/life/etc, so one bookmark might be related to inference engineering and the next could be a blog post on how to stay in touch with long-distance friends
 
-in summary, the core issue is that: saving a link doesn't mean i'll actually go back and read it, and it's difficult to organize a time to read it when the topics are unorganized
+- my bookmarks bar has turned into a collection of "things that i want to read" rather than "things that i actually use and need to come back to frequently"
+    - this meant that i now have a huge, _slightly overwhelming_ list of links that i _haven't read_
+        - these links are also oftentimes _unrelated_ - e.g. when you go down a rabbithole and bounce between tech/career/life/etc, so one bookmark might be related to inference engineering and the next could be a blog post on how to stay in touch with long-distance friends
+- i've been feeling like i need to be more productive with my downtime, rather than scrolling x/instagram/etc all the time. however, my downtime isn't in hourly chunks, but rather intervals of 5-10-20-30 minute chunks
+- man i miss reading. long-form specifically, because it's been a few months since i've finished a book. or slowed down to read a substack
+
+in summary, the core issue is that: saving a link doesn't mean i'll actually go back and read it, and while it's easy to find a time to read it, often times this is only 5-10-20 minutes
 
 ### primary solution goals
-- make link saving very fast and low-friction -> e.g. copy/pasting a link or running a command
-- automatically organize saved links for rediscovery -> e.g. inference engineering could first be under the "tech" umbrella, but if another link related to ai gets saved, the application could create a subcategory of "ai"
-- no auth required. personal preference but i already have too many account logins -> something like magic links or local storage would be the ideal
+
+- make link saving very fast and low-friction -> <2 clicks
+- "i have N min" -> get one link (or a few) that fits that time
+- automatically sort what's objective (type, length, site) and ask one tap for what's personal (why i saved it)
+- nothing gets deleted. the pile shrinks because i actually read it
+- no auth required. personal preference but i already have too many account logins -> device keys + a recovery code
+- upcoming picks work offline
 
 ### user workflows
+
 - save links
-    - - automatically categorize a newly saved link into either an existing collection or create a new one
-- browse link archive
-- get notified of links to read (email) -> links appear in their respective groups, and only the links past a custom # of days (e.g. default is 7 days) appear in the rollup
-- mark a link as read -> still stays in its category but just strike-through-ed or something similar
-- toggle cloud-sync on/off
-    - once toggled on -> asks user for email -> sends magic link -> connection to db and email verification established
+    - laptop: chrome extension popup, or alt+shift+s to save the current tab, or cmd+v a link into the popup
+    - iphone: share -> shortcut (iphones don't let web apps appear in the share sheet)
+    - backend fetches the page, detects type (article/video/thread/pdf) and estimates minutes
+    - one tap for a reason: learn / fun / work / someday (skip = someday)
+- pick something to read
+    - choose a time (5m / 10m / 25m / 1h), optionally "something light"
+    - get one pick, or a few that fill the time ("24 of 25 min")
+    - read / another (swap it) / done
+- mark as read
+    - done logs time spent -> stays in history, and recalibrates future estimates
+- browse library
+    - search first, then filters (type, reason, length, read/unread)
+    - grouped by month, one row per link
+    - read history, newest first
+- link another device
+    - scan a qr code or type a short code from a device that's already linked
+- read offline
+    - next ~20 picks are saved on the device; actions sync when back online
 
 ### architecture decisions
+
 - how would rediscovery work?
-    - email -> can do a simple layout, very common method of reaching people
-    - notifications on native mac/windows -> notifs on mac would have to be a desktop app, potentially a different tech stack with swift
+    - pull, not push: the "i have N min" picker in the popup and phone app is the main way back in
+    - picker favors links that have waited longest, so nothing gets buried
+    - email rollup -> maybe later, not v1
 - save links
     - chrome extension -> works across mac/windows, still has the same 1-2 step clicks as the usual saving a bookmark normally in chrome
-    - raycast -> i already use raycast, so it would be simple to just do a keyboard shortcut and have it autosave the link that's in my clipboard (making it secure could be a possibly interesting problem)
+    - iphone shortcut -> only way into the iphone share sheet without a native app
+    - raycast -> i already use raycast, so a shortcut that saves the link in my clipboard is a nice later add-on
 - autonomous collection creation
     - automatically organize into collections but also allow users to move links around manually and add collection descriptions (which are also used for embeddings)
- 
-### proposed tech stack
-- react/ts (frontend)
-- go (logic, organization, auth/magic links/etc)
-- postgresql (database) - supabase
-- python (ml embeddings) - fastapi, etc
 
-### data entities
-- archive
-- link
-    - reading status
-- collection
-- session (device/etc)
+### proposed tech stack
+
+- react/ts (frontend)
+- go (api, fetching/extracting pages, picker, device keys)
+- sqlite
 
 ### mvp
-- v0
-    - save/retrieve links (v0.1)
-    - add link reading status (v0.3)
-    - group into collections (manual at this stage) (v0.2)
-    
-- v1
-    - autocategorization
-    - anonymous archives - on first visit, create an archive with a unique identifier and secret access token. this does NOT have cross device support (e.g. mac/windows are separate)
-- v2
-    - email magic links - cross-device sync
-    - email rollups
- 
-### high level technical architecture
-<img width="1059" height="447" alt="image" src="https://github.com/user-attachments/assets/b5159e46-4e64-4b48-abcc-59a32171f776" />
 
+- v0
+    - save/retrieve links + type and minute estimates (v0.1)
+    - "i have N min" picker with another/done (v0.2)
+    - reading status + read history (v0.3)
+- v1
+    - chrome extension: popup, reasons, keyboard shortcuts
+    - phone web app + android share + linking devices by qr code
+    - offline picks
+- v2
+    - iphone shortcut + setup guide
+    - library search and filters
+    - estimates that learn your speed, "fill my time" mode
+    - youtube/pdf support, import from bookmarks/pocket
+    - raycast save, email rollup (maybe)
