@@ -184,7 +184,7 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	db, err := gorm.Open(sqlite.Open("dev.db"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("data/dev.db"), &gorm.Config{})
 	if err != nil {
 		logger.Error("db failed to connect",
 					"error", err)
