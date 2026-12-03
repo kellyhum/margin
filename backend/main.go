@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -13,11 +12,15 @@ import (
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+
+	"bytes"
+
+	readability "codeberg.org/readeck/go-readability/v2"
 )
 
 const UserWPM = 200
 const maxUploadSize = 1<<20 // 1mb
-const maxPageSize = 5<<20 // 5mb
+const maxPageLoadTime = 5 * time.Second // 5s
 
 type inputRequest struct {
 	URL string `json:"url"`
@@ -30,7 +33,7 @@ type Link struct {
 	Type string
 	WordCount int
 	ReadAt *time.Time // time or nil
-	TimeSpent int
+	ReadingTimeSecs int
 }
 
 func healthz(logger *slog.Logger) http.HandlerFunc {
@@ -42,7 +45,7 @@ func healthz(logger *slog.Logger) http.HandlerFunc {
 	}
 }
 
-func readyz(db *gorm.DB, logger*slog.Logger) http.HandlerFunc {
+func readyz(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r*http.Request) {
 		sqlDB, err := db.DB()
 		if err != nil {
@@ -68,61 +71,19 @@ func readyz(db *gorm.DB, logger*slog.Logger) http.HandlerFunc {
 	}
 }
 
-func getLinkPage(logger*slog.Logger, reqURL string)([]byte, string, error) {
-	client := &http.Client{
-		Timeout: 5 * time.Second,
-	}
-
-	resp, err := client.Get(reqURL)
-	if err != nil {
-		return nil, "", err
-	}
-
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		logger.Error("url status code error",
-						"status", resp.StatusCode)
-		return nil, "", fmt.Errorf("url status error: %d", resp.StatusCode)
-	}
-
-	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxPageSize))
-	if err != nil {
-		logger.Error("failed to read bytes from url",
-						"error", err)
-		return nil, "", fmt.Errorf("failed to read bytes from url: %w", err)	
-	}
-
-	return bodyBytes, resp.Header.Get("Content-Type"), nil
-}
-
-func getLinkType(logger*slog.Logger, inputString string) string {
-	inputURL, err := url.Parse(inputString)
-	if err != nil {
-		logger.Error("not a valid url",
-					"error", err)
-		os.Exit(1)
-		return err.Error()
-	}
-
+func getLinkType(inputURL *url.URL) string {
 	strippedHostname := strings.TrimPrefix(inputURL.Hostname(), "www.")
 
 	switch strippedHostname {
-	case "youtube.com", "youtu.be.com":
+	case "youtube.com", "youtu.be":
 		return "video"
 	
 	case "x.com":
 		return "x post"
+	
+	default:
+		return "article"
 	}
-
-	resp, err := http.Get(inputURL.Host)
-	if resp.StatusCode != http.StatusOK {
-		logger.Error("status code invalid",
-					"error", err)
-		return err.Error()
-	}
-
-	return "article"
 }
 
 func calculateReadingTimeSecs(numWords int, wpm int) int {
@@ -130,9 +91,10 @@ func calculateReadingTimeSecs(numWords int, wpm int) int {
 		return 0
 	}
 
-	totalSecs := (numWords * 60) / wpm
+	totalMins := float64(numWords) / float64(wpm)
+	totalSecs := totalMins * 60
 
-	return totalSecs
+	return int(totalSecs)
 }
 
 func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
@@ -146,7 +108,7 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 			logger.Error("could not parse url body",
 						"error", err)
 			http.Error(w, 
-						"invalid json body", http.StatusBadRequest)	
+						"could not parse url body", http.StatusBadRequest)	
 			return
 		}
 
@@ -166,19 +128,58 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 			return
 		}
 
-		body, contentType, err := getLinkPage(logger, parsedURL.String())
+		var article_text_buf bytes.Buffer
+		article, err := readability.FromURL(parsedURL.String(), maxPageLoadTime)
 		if err != nil {
-			logger.Warn("could not get page", 
+			logger.Error("could not parse url",
 						"url", parsedURL.String(),
 						"error", err)
+			http.Error(w, 
+						"could not parse url", http.StatusBadRequest)	
+			return
 		}
-		fmt.Fprintln(w, 
-					"type", contentType,
-					"num bytes", len(body))
 
-		// do the calls for type and min later:
-		// getLinkType(url)
-		// totalSecs := calculateReadingTimeSecs(..., UserWPM)
+		err = article.RenderText(&article_text_buf) 
+		if err != nil {
+			logger.Error("could not render article text",
+						"url", parsedURL.String(),
+						"error", err)
+			http.Error(w, 
+						"could not render article text", http.StatusBadRequest)	
+			return
+		}
+
+		article_title := article.Title()
+		article_text := article_text_buf.String()
+		article_word_count := len(strings.Fields(article_text))
+		article_reading_time := calculateReadingTimeSecs(article_word_count, UserWPM)
+		article_type := getLinkType(parsedURL)
+
+		link := Link{
+			Url: parsedURL.String(),
+			Title: article_title,
+			Type: article_type,
+			WordCount: article_word_count,
+			ReadAt: nil,
+			ReadingTimeSecs: article_reading_time,
+		}
+
+		result := db.Create(&link)
+		if result.Error != nil {
+			logger.Error("could not save url",
+						"error", result.Error)
+			http.Error(w, 
+						"could not save url", http.StatusInternalServerError)	
+			return
+		}
+
+		logger.Info("link created",
+					"id", link.ID,
+					"url", link.Url,
+					"title", link.Title,
+					"word_count", link.WordCount)
+
+		w.WriteHeader(http.StatusCreated)
 	}
 }
 
