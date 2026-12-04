@@ -121,7 +121,6 @@ function groupByMonth(links: Link[]): MonthGroup[] {
     return groups;
 }
 
-// every type that appears in your links, for the "type" dropdown
 function getTypes(links: Link[]): string[] {
     const types: string[] = [];
 
@@ -285,7 +284,6 @@ function FilterBar({ filters, types, onChange }: FilterBarProps) {
     const statuses: Status[] = ["unread", "read", "all"];
     const searchRef = useRef<HTMLInputElement>(null);
 
-    // press "/" anywhere on the page to jump to the search box
     useEffect(() => {
         function handleKeyDown(e: KeyboardEvent) {
             if (e.key !== "/") {
@@ -303,7 +301,6 @@ function FilterBar({ filters, types, onChange }: FilterBarProps) {
         return () => window.removeEventListener("keydown", handleKeyDown);
     }, []);
 
-    // press Escape in the search box to leave it
     function handleSearchKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
         if (e.key === "Escape") {
             e.currentTarget.blur();
@@ -355,9 +352,10 @@ function FilterBar({ filters, types, onChange }: FilterBarProps) {
                         type
                         <select
                             value={filters.type}
-                            onChange={(e) =>
-                                onChange({ ...filters, type: e.target.value })
-                            }
+                            onChange={(e) => {
+                                onChange({ ...filters, type: e.target.value });
+                                e.target.blur(); // let go of the dropdown once chosen
+                            }}
                         >
                             <option value="all">all</option>
                             {types.map((type) => (
@@ -372,12 +370,13 @@ function FilterBar({ filters, types, onChange }: FilterBarProps) {
                         length
                         <select
                             value={filters.length}
-                            onChange={(e) =>
+                            onChange={(e) => {
                                 onChange({
                                     ...filters,
                                     length: e.target.value as Length,
-                                })
-                            }
+                                });
+                                e.target.blur(); // let go of the dropdown once chosen
+                            }}
                         >
                             <option value="any">any</option>
                             <option value="short">under 5 min</option>
