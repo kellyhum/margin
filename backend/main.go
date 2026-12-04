@@ -22,6 +22,10 @@ const UserWPM = 200
 const maxUploadSize = 1<<20 // 1mb
 const maxPageLoadTime = 5 * time.Second // 5s
 
+type youtubeOEmbed struct {
+	Title string `json:"title"`
+}
+
 type inputRequest struct {
 	URL string `json:"url"`
 }
@@ -100,6 +104,34 @@ func calculateReadingTimeSecs(numWords int, wpm int) int {
 	return int(totalSecs)
 }
 
+func getYoutubeTitle(parsedURL *url.URL) (string, error) {
+	query := url.Values{}
+	query.Set("format", "json")
+	query.Set("url", parsedURL.String())
+	ytOEmbedLink := "https://www.youtube.com/oembed?" + query.Encode()
+
+	client := http.Client{
+		Timeout: maxPageLoadTime,
+	}
+	resp, err := client.Get(ytOEmbedLink)
+	if err != nil {
+		return "", fmt.Errorf("could not get youtube oembed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("youtube video status code error: %d", resp.StatusCode)
+	}
+
+	var ytEmbed youtubeOEmbed
+	err = json.NewDecoder(resp.Body).Decode(&ytEmbed)
+	if err != nil {
+		return "", fmt.Errorf("could not decode youtube oembed: %w", err)
+	}
+
+	return ytEmbed.Title, nil
+}
+
 func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req inputRequest
@@ -130,38 +162,53 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 						"not http or https", http.StatusBadRequest)	
 			return
 		}
+		
+		var link Link
+		linkType := getLinkType(parsedURL)
 
-		var articleText_buf bytes.Buffer
-		article, err := readability.FromURL(parsedURL.String(), maxPageLoadTime)
-		if err != nil {
-			logger.Error("could not parse url",
-						"url", parsedURL.String(),
-						"error", err)
-			http.Error(w, 
-						"could not parse url", http.StatusBadGateway)	
-			return
-		}
-
-		err = article.RenderText(&articleText_buf) 
-		if err != nil {
-			logger.Error("could not render article text",
-						"url", parsedURL.String(),
-						"error", err)
-			http.Error(w, 
-						"could not render article text", http.StatusBadGateway)	
-			return
-		}
-
-		articleTitle := article.Title()
-		articleText := articleText_buf.String()
-		articleWordCount := len(strings.Fields(articleText))
-		articleType := getLinkType(parsedURL)
-
-		link := Link{
+		link = Link{
 			Url: parsedURL.String(),
-			Title: articleTitle,
-			Type: articleType,
-			WordCount: articleWordCount,
+			Type: linkType,
+		}
+
+		if linkType == "video" {
+			title, err := getYoutubeTitle(parsedURL)
+			if err != nil {
+				logger.Error("could not get youtube title",
+							"err", err)
+				http.Error(w, 
+							"could not get youtube title", http.StatusBadGateway)	
+				return
+			}
+
+			link.Title = title
+
+		} else {
+			var articleText_buf bytes.Buffer
+			article, err := readability.FromURL(parsedURL.String(), maxPageLoadTime)
+			if err != nil {
+				logger.Error("could not parse url",
+							"url", parsedURL.String(),
+							"error", err)
+				http.Error(w, 
+							"could not parse url", http.StatusBadGateway)	
+				return
+			}
+
+			err = article.RenderText(&articleText_buf) 
+			if err != nil {
+				logger.Error("could not render article text",
+							"url", parsedURL.String(),
+							"error", err)
+				http.Error(w, 
+							"could not render article text", http.StatusBadGateway)	
+				return
+			}
+
+			link.Title = article.Title()
+
+			articleText := articleText_buf.String()
+			link.WordCount = len(strings.Fields(articleText))
 		}
 
 		result := db.Create(&link)
@@ -201,8 +248,8 @@ func getLinks(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(links)
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusOK) // need to write statuscode before writing to avoid superfluous call
+		json.NewEncoder(w).Encode(links) 
 	}
 }
 
