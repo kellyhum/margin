@@ -78,3 +78,18 @@ in summary, the core issue is that: saving a link doesn't mean i'll actually go 
     - estimates that learn your speed, "fill my time" mode
     - youtube/pdf support, import from bookmarks/pocket
     - raycast save, email rollup (maybe)
+
+### more detailed architecture
+
+- backend/
+    - `POST /api/links` -> send link to db
+    - `POST /api/links/{link_id}/done`
+    - `GET /api/choose?min=X` -> chooses a link based on the time (query string filtering the api call)
+    - `GET /api/links` -> list out links for library, has pagination too
+- extension/
+    - smth manifest.json (look into this later)
+- frontend/
+    - library
+    - history
+    - settings
+    - iphone share link
