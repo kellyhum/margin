@@ -31,9 +31,12 @@ type Link struct {
 	Url string
 	Title string
 	Type string
+	Category *string // e.g. "learn", "fun", "tech", etc
 	WordCount int
+	TimeSpentSecs int
+	EstimatedSecs int `gorm:"-"`
 	ReadAt *time.Time // time or nil
-	ReadingTimeSecs int
+	CreatedAt time.Time
 }
 
 func healthz(logger *slog.Logger) http.HandlerFunc {
@@ -128,40 +131,39 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 			return
 		}
 
-		var article_text_buf bytes.Buffer
+		var articleText_buf bytes.Buffer
 		article, err := readability.FromURL(parsedURL.String(), maxPageLoadTime)
 		if err != nil {
 			logger.Error("could not parse url",
 						"url", parsedURL.String(),
 						"error", err)
 			http.Error(w, 
-						"could not parse url", http.StatusBadRequest)	
+						"could not parse url", http.StatusBadGateway)	
 			return
 		}
 
-		err = article.RenderText(&article_text_buf) 
+		err = article.RenderText(&articleText_buf) 
 		if err != nil {
 			logger.Error("could not render article text",
 						"url", parsedURL.String(),
 						"error", err)
 			http.Error(w, 
-						"could not render article text", http.StatusBadRequest)	
+						"could not render article text", http.StatusBadGateway)	
 			return
 		}
 
-		article_title := article.Title()
-		article_text := article_text_buf.String()
-		article_word_count := len(strings.Fields(article_text))
-		article_reading_time := calculateReadingTimeSecs(article_word_count, UserWPM)
-		article_type := getLinkType(parsedURL)
+		articleTitle := article.Title()
+		articleText := articleText_buf.String()
+		articleWordCount := len(strings.Fields(articleText))
+		articleReadingTime := calculateReadingTimeSecs(articleWordCount, UserWPM)
+		articleType := getLinkType(parsedURL)
 
 		link := Link{
 			Url: parsedURL.String(),
-			Title: article_title,
-			Type: article_type,
-			WordCount: article_word_count,
-			ReadAt: nil,
-			ReadingTimeSecs: article_reading_time,
+			Title: articleTitle,
+			Type: articleType,
+			WordCount: articleWordCount,
+			EstimatedSecs: articleReadingTime,
 		}
 
 		result := db.Create(&link)
