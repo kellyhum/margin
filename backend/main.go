@@ -40,7 +40,7 @@ type Link struct {
 }
 
 func healthz(logger *slog.Logger) http.HandlerFunc {
-	return func (w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 
 		fmt.Fprintln(w, "healthz ok")
@@ -155,7 +155,6 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		articleTitle := article.Title()
 		articleText := articleText_buf.String()
 		articleWordCount := len(strings.Fields(articleText))
-		articleReadingTime := calculateReadingTimeSecs(articleWordCount, UserWPM)
 		articleType := getLinkType(parsedURL)
 
 		link := Link{
@@ -163,7 +162,6 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 			Title: articleTitle,
 			Type: articleType,
 			WordCount: articleWordCount,
-			EstimatedSecs: articleReadingTime,
 		}
 
 		result := db.Create(&link)
@@ -185,6 +183,29 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	}
 }
 
+func getLinks(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		links := []Link{}
+
+		result := db.Find(&links)
+		if result.Error != nil {
+			logger.Error("could not get links from db",
+						"error", result.Error)
+			http.Error(w, 
+						"could not get links from db", http.StatusInternalServerError)	
+			return
+		}
+
+		for i := range links {
+			links[i].EstimatedSecs = calculateReadingTimeSecs(links[i].WordCount, UserWPM) // populate reading time here bc wpm can change
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(links)
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
 func main() {
 	dbPath := os.Getenv("DB_PATH")
 	if dbPath == "" {
@@ -202,6 +223,7 @@ func main() {
 	http.HandleFunc("GET /api/healthz", healthz(logger))
 	http.HandleFunc("GET /api/readyz", readyz(db, logger))
 	http.HandleFunc("POST /api/links", saveLink(db, logger))
+	http.HandleFunc("GET /api/links", getLinks(db, logger))
 
 	err = db.AutoMigrate(&Link{})
 	if err != nil {
