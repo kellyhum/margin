@@ -9,18 +9,34 @@ export function LinkRow({ link }: LinkRowProps) {
     const minutes = readingMinutes(link.EstimatedSecs);
 
     return (
-        <a className="row" href={link.Url} target="_blank" rel="noreferrer">
-            <span className="row-title">
+        <a
+            href={link.Url}
+            target="_blank"
+            rel="noreferrer"
+            className="group -mx-2 grid grid-cols-1 items-baseline gap-0.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent/7 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-4"
+        >
+            <span className="text-row leading-snug transition-colors group-hover:text-accent">
                 {link.Title || siteOf(link.Url)}
-                {link.ReadAt && <span className="row-read"> · read</span>}
+                {link.ReadAt && (
+                    <span className="font-mono text-xs text-muted">
+                        {" "}
+                        · read
+                    </span>
+                )}
             </span>
-            <span className="row-meta">
+
+            <span className="flex gap-3.5 font-mono text-xs whitespace-nowrap text-muted">
                 {link.Category && <span>#{link.Category}</span>}
-                <span className="row-num">
+                <span className="sm:min-w-11 sm:text-right">
                     {minutes !== null ? `${minutes}m` : link.Type}
                 </span>
-                <span className="row-num">{shortDate(link.CreatedAt)}</span>
-                <span className="row-arrow" aria-hidden="true">
+                <span className="sm:min-w-11 sm:text-right">
+                    {shortDate(link.CreatedAt)}
+                </span>
+                <span
+                    aria-hidden="true"
+                    className="hidden -translate-x-1 text-accent opacity-0 transition group-hover:translate-x-0 group-hover:opacity-100 sm:inline"
+                >
                     →
                 </span>
             </span>

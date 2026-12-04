@@ -3,6 +3,7 @@ import type { Link } from "../lib/types";
 import { fetchLinks } from "../lib/api";
 import { formatDuration, monthLabel, readingMinutes } from "../lib/format";
 import { LinkRow } from "../components/LinkRow";
+import { Select } from "../components/Select";
 
 type Status = "unread" | "read" | "all";
 type Length = "any" | "short" | "medium" | "long";
@@ -151,7 +152,7 @@ function getStats(links: Link[]) {
     return { unreadCount, unreadMinutes, readThisWeek };
 }
 
-function getNote(
+function getStatusMsg(
     loading: boolean,
     error: string | null,
     totalLinks: number,
@@ -197,6 +198,7 @@ export function Library() {
         async function load() {
             try {
                 const data = await fetchLinks();
+                console.log(data);
                 setLinks(data);
             } catch (err) {
                 setError(err instanceof Error ? err.message : String(err));
@@ -212,14 +214,21 @@ export function Library() {
     const groups = groupByMonth(shownLinks);
     const types = getTypes(links);
     const stats = getStats(links);
-    const note = getNote(loading, error, links.length, shownLinks.length);
+    const statusMsg = getStatusMsg(
+        loading,
+        error,
+        links.length,
+        shownLinks.length,
+    );
 
     return (
-        <div className="page">
+        <div className="mx-auto flex max-w-170 flex-col gap-8 px-6 py-12">
             <Header />
 
-            <main className="main">
-                <h1 className="title">library</h1>
+            <main className="flex flex-col gap-4">
+                <h1 className="text-title font-medium tracking-tight">
+                    library
+                </h1>
 
                 <FilterBar
                     filters={filters}
@@ -227,12 +236,21 @@ export function Library() {
                     onChange={setFilters}
                 />
 
-                {note && <p className="note">{note}</p>}
+                {statusMsg && (
+                    <p className="mt-4 font-mono text-xs text-muted">
+                        {statusMsg}
+                    </p>
+                )}
 
                 {groups.map((group) => (
-                    <section key={group.label} className="group">
-                        <h2 className="group-label">{group.label}</h2>
-                        <div className="list">
+                    <section
+                        key={group.label}
+                        className="mt-4 flex flex-col gap-1"
+                    >
+                        <h2 className="border-b border-line pb-1.5 font-mono text-xs font-normal text-muted">
+                            {group.label}
+                        </h2>
+                        <div className="flex flex-col">
                             {group.links.map((link) => (
                                 <LinkRow key={link.ID} link={link} />
                             ))}
@@ -241,7 +259,7 @@ export function Library() {
                 ))}
             </main>
 
-            <footer className="footer">
+            <footer className="border-t border-line pt-4 font-mono text-xs text-muted">
                 {stats.unreadCount} unread · ~
                 {formatDuration(stats.unreadMinutes)} to finish ·{" "}
                 {stats.readThisWeek} read this week
@@ -252,21 +270,39 @@ export function Library() {
 
 // ---------- pieces of the page ----------
 
+// shared look for the nav links and the status pills
+function pillClass(isActive: boolean): string {
+    if (isActive) {
+        return "cursor-pointer rounded-md bg-accent/12 px-2.5 py-0.5 text-accent";
+    }
+    return "cursor-pointer rounded-md px-2.5 py-0.5 text-muted hover:text-ink";
+}
+
 function Header() {
     return (
-        <header className="header">
-            <a className="logo" href="/">
-                <span className="logo-mark" aria-hidden="true" />
+        <header className="flex flex-wrap items-baseline justify-between gap-3">
+            <a
+                className="inline-flex items-center gap-2 text-row font-medium"
+                href="/"
+            >
+                <span
+                    className="size-2.5 rounded-xs bg-accent"
+                    aria-hidden="true"
+                />
                 margin
             </a>
-            <nav className="nav" aria-label="Main">
-                <a className="nav-link" href="/library" aria-current="page">
+            <nav className="flex gap-1 font-mono text-nav" aria-label="Main">
+                <a
+                    className={pillClass(true)}
+                    href="/library"
+                    aria-current="page"
+                >
                     library
                 </a>
-                <a className="nav-link" href="/history">
+                <a className={pillClass(false)} href="/history">
                     history
                 </a>
-                <a className="nav-link" href="/settings">
+                <a className={pillClass(false)} href="/settings">
                     settings
                 </a>
             </nav>
@@ -312,11 +348,11 @@ function FilterBar({ filters, types, onChange }: FilterBarProps) {
             <label className="sr-only" htmlFor="search">
                 Search
             </label>
-            <div className="search-wrap">
+            <div className="group flex items-center gap-2 border-b border-neutral-300 focus-within:border-accent">
                 <input
                     ref={searchRef}
                     id="search"
-                    className="search"
+                    className="h-10 min-w-0 flex-1 bg-transparent font-mono text-sm outline-none placeholder:text-muted"
                     type="search"
                     placeholder="search titles and links"
                     value={filters.search}
@@ -325,18 +361,21 @@ function FilterBar({ filters, types, onChange }: FilterBarProps) {
                     }
                     onKeyDown={handleSearchKeyDown}
                 />
-                <kbd className="kbd" aria-hidden="true">
+                <kbd
+                    className="inline-flex h-6 min-w-6 items-center justify-center rounded-md border border-b-2 border-neutral-300 bg-neutral-50 px-1.5 font-mono text-xs leading-none text-ink transition-opacity group-focus-within:opacity-0"
+                    aria-hidden="true"
+                >
                     /
                 </kbd>
             </div>
 
-            <div className="filters">
-                <div className="pills" role="group" aria-label="Status">
+            <div className="flex flex-wrap items-center justify-between gap-3 font-mono text-xs text-muted">
+                <div className="flex gap-1" role="group" aria-label="Status">
                     {statuses.map((status) => (
                         <button
                             key={status}
                             type="button"
-                            className="pill"
+                            className={pillClass(filters.status === status)}
                             aria-pressed={filters.status === status}
                             onClick={() =>
                                 onChange({ ...filters, status: status })
@@ -347,43 +386,34 @@ function FilterBar({ filters, types, onChange }: FilterBarProps) {
                     ))}
                 </div>
 
-                <div className="selects">
-                    <label className="select">
-                        type
-                        <select
-                            value={filters.type}
-                            onChange={(e) => {
-                                onChange({ ...filters, type: e.target.value });
-                                e.target.blur(); // let go of the dropdown once chosen
-                            }}
-                        >
-                            <option value="all">all</option>
-                            {types.map((type) => (
-                                <option key={type} value={type}>
-                                    {type}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
+                <div className="flex gap-4">
+                    <Select
+                        label="type"
+                        value={filters.type}
+                        onChange={(value) =>
+                            onChange({ ...filters, type: value })
+                        }
+                    >
+                        <option value="all">all</option>
+                        {types.map((type) => (
+                            <option key={type} value={type}>
+                                {type}
+                            </option>
+                        ))}
+                    </Select>
 
-                    <label className="select">
-                        length
-                        <select
-                            value={filters.length}
-                            onChange={(e) => {
-                                onChange({
-                                    ...filters,
-                                    length: e.target.value as Length,
-                                });
-                                e.target.blur(); // let go of the dropdown once chosen
-                            }}
-                        >
-                            <option value="any">any</option>
-                            <option value="short">under 5 min</option>
-                            <option value="medium">5–15 min</option>
-                            <option value="long">15+ min</option>
-                        </select>
-                    </label>
+                    <Select
+                        label="length"
+                        value={filters.length}
+                        onChange={(value) =>
+                            onChange({ ...filters, length: value as Length })
+                        }
+                    >
+                        <option value="any">any</option>
+                        <option value="short">under 5 min</option>
+                        <option value="medium">5–15 min</option>
+                        <option value="long">15+ min</option>
+                    </Select>
                 </div>
             </div>
         </>
