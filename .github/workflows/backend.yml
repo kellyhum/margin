@@ -1,0 +1,21 @@
+name: backend
+on:
+    pull_request:
+    push:
+        branches:
+            - main
+jobs:
+    backend:
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: backend
+        steps:
+            - name: clone repo
+              uses: actions/checkout@v7
+            - name: install go
+              uses: actions/setup-go@v7
+              with:
+                  go-version-file: "backend/go.mod"
+            - name: run go tests
+              run: go test ./...
