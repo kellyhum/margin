@@ -16,6 +16,7 @@ jobs:
             - name: install go
               uses: actions/setup-go@v7
               with:
+                  cache-dependency-path: "backend/go.sum"
                   go-version-file: "backend/go.mod"
             - name: run go tests
-              run: go test ./...
+              run: go test -v ./...
