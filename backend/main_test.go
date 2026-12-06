@@ -9,16 +9,22 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 // helpers
 func newTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
-	db, err := gorm.Open(sqlite.Open("file::memory:"), &gorm.Config{})
+	config := &gorm.Config{
+		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+	}
+
+	db, err := gorm.Open(sqlite.Open("file::memory:"), config)
 	if err != nil {
 		t.Fatalf("could not open test db: %v", err)
 	}
@@ -69,6 +75,15 @@ func countLinks(t *testing.T, db *gorm.DB) int64 {
 	}
 
 	return count
+}
+
+func saveTestLink(t *testing.T, db *gorm.DB, link Link) {
+	t.Helper()
+
+	result := db.Create(&link)
+	if result.Error != nil {
+		t.Fatalf("could not save test link %q: %v", link.Title, result.Error)
+	}
 }
 
 func findLinkByTitle(links []Link, title string) *Link {
@@ -252,5 +267,73 @@ func TestGetLinksReturnsSavedLinks(t *testing.T) {
 	}
 	if gotVideo.EstimatedSecs != 0 {
 		t.Errorf("video EstimatedSecs = %d, want 0", gotVideo.EstimatedSecs)
+	}
+}
+
+func TestPickLinkRejectsBadInput(t *testing.T) {
+	testCases := []struct {
+		name string
+		path string
+	}{
+		{name: "no minutes", path: "/api/pick"},
+		{name: "empty minutes", path: "/api/pick?minutes="},
+		{name: "not a number", path: "/api/pick?minutes=abc"},
+		{name: "zero", path: "/api/pick?minutes=0"},
+		{name: "negative", path: "/api/pick?minutes=-5"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			handler := pickLink(newTestDB(t), newTestLogger())
+
+			recorder := sendRequest(handler, http.MethodGet, testCase.path, "")
+
+			checkStatus(t, recorder, http.StatusBadRequest)
+		})
+	}
+}
+
+func TestPickLinkNothingFits(t *testing.T) {
+	db := newTestDB(t)
+
+	saveTestLink(t, db, Link{Url: "https://example.com/long", Title: "A long article", Type: "article", WordCount: 5000})
+
+	handler := pickLink(db, newTestLogger())
+	recorder := sendRequest(handler, http.MethodGet, "/api/pick?minutes=1", "")
+
+	checkStatus(t, recorder, http.StatusNotFound)
+}
+
+func TestPickLinkPicksOldestThatFits(t *testing.T) {
+	db := newTestDB(t)
+
+	threeDaysAgo := time.Now().Add(-72 * time.Hour)
+	twoDaysAgo := time.Now().Add(-48 * time.Hour)
+	readAt := time.Now()
+
+	saveTestLink(t, db, Link{Url: "https://example.com/long", Title: "Too long", Type: "article", WordCount: 5000, CreatedAt: threeDaysAgo})
+	saveTestLink(t, db, Link{Url: "https://example.com/read", Title: "Already read", Type: "article", WordCount: 1000, ReadAt: &readAt, CreatedAt: threeDaysAgo})
+	saveTestLink(t, db, Link{Url: "https://youtu.be/abc", Title: "A video", Type: "video", WordCount: 0, CreatedAt: threeDaysAgo})
+	saveTestLink(t, db, Link{Url: "https://x.com/someone/status/1", Title: "An x post", Type: "x post", WordCount: 42, CreatedAt: threeDaysAgo})
+	saveTestLink(t, db, Link{Url: "https://example.com/old", Title: "Old and fits", Type: "article", WordCount: 1000, CreatedAt: twoDaysAgo})
+	saveTestLink(t, db, Link{Url: "https://example.com/new", Title: "New and fits", Type: "article", WordCount: 1000, CreatedAt: time.Now()})
+
+	handler := pickLink(db, newTestLogger())
+	recorder := sendRequest(handler, http.MethodGet, "/api/pick?minutes=10", "")
+
+	checkStatus(t, recorder, http.StatusOK)
+
+	var pickedLink Link
+	err := json.NewDecoder(recorder.Body).Decode(&pickedLink)
+	if err != nil {
+		t.Fatalf("could not decode response: %v", err)
+	}
+
+	if pickedLink.Title != "Old and fits" {
+		t.Errorf("picked %q, want %q", pickedLink.Title, "Old and fits")
+	}
+
+	if pickedLink.EstimatedSecs != 300 {
+		t.Errorf("EstimatedSecs = %d, want 300", pickedLink.EstimatedSecs)
 	}
 }
