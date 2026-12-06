@@ -21,7 +21,7 @@ import (
 )
 
 const UserWPM = 200
-const maxUploadSize = 1<<20 // 1mb
+const maxUploadSize = 1 << 20           // 1mb
 const maxPageLoadTime = 5 * time.Second // 5s
 
 type youtubeOEmbed struct {
@@ -33,16 +33,16 @@ type inputRequest struct {
 }
 
 type Link struct {
-	ID uint `gorm:"primaryKey"`
-	Url string
-	Title string
-	Type string
-	Category *string // e.g. "learn", "fun", "tech", etc
-	WordCount int
+	ID            uint `gorm:"primaryKey"`
+	Url           string
+	Title         string
+	Type          string
+	Category      *string // e.g. "learn", "fun", "tech", etc
+	WordCount     int
 	TimeSpentSecs int
-	EstimatedSecs int `gorm:"-"`
-	ReadAt *time.Time // time or nil
-	CreatedAt time.Time
+	EstimatedSecs int        `gorm:"-"`
+	ReadAt        *time.Time // time or nil
+	CreatedAt     time.Time
 }
 
 func healthz(logger *slog.Logger) http.HandlerFunc {
@@ -55,11 +55,11 @@ func healthz(logger *slog.Logger) http.HandlerFunc {
 }
 
 func readyz(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
-	return func(w http.ResponseWriter, r*http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
 		sqlDB, err := db.DB()
 		if err != nil {
 			logger.Error("failed to get db connection",
-						"error", err)
+				"error", err)
 			http.Error(w, "failed to get db connection", http.StatusServiceUnavailable)
 			return
 		}
@@ -67,8 +67,8 @@ func readyz(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		err = sqlDB.PingContext(r.Context())
 		if err != nil {
 			logger.Error("db health check failed",
-						"error", err)
-			http.Error(w, 
+				"error", err)
+			http.Error(w,
 				"db health check failed", http.StatusServiceUnavailable)
 			return
 		}
@@ -85,10 +85,10 @@ func getLinkType(inputURL *url.URL) string {
 	switch strippedHostname {
 	case "youtube.com", "youtu.be":
 		return "video"
-	
+
 	case "x.com":
 		return "x post"
-	
+
 	default:
 		return "article"
 	}
@@ -142,30 +142,30 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		err := json.NewDecoder(r.Body).Decode(&req)
 		if err != nil {
 			logger.Error("could not parse url body",
-						"error", err)
-			http.Error(w, "could not parse url body", http.StatusBadRequest)	
+				"error", err)
+			http.Error(w, "could not parse url body", http.StatusBadRequest)
 			return
 		}
 
 		parsedURL, err := url.Parse(req.URL)
 		if err != nil || parsedURL.Host == "" {
 			logger.Error("invalid url",
-						"error", err)
-			http.Error(w, "invalid url", http.StatusBadRequest)	
+				"error", err)
+			http.Error(w, "invalid url", http.StatusBadRequest)
 			return
 		}
 		if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
 			logger.Error("not http or https",
-						"scheme", parsedURL.Scheme)
-			http.Error(w, "not http or https", http.StatusBadRequest)	
+				"scheme", parsedURL.Scheme)
+			http.Error(w, "not http or https", http.StatusBadRequest)
 			return
 		}
-		
+
 		var link Link
 		linkType := getLinkType(parsedURL)
 
 		link = Link{
-			Url: parsedURL.String(),
+			Url:  parsedURL.String(),
 			Type: linkType,
 		}
 
@@ -173,8 +173,8 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 			title, err := getYoutubeTitle(parsedURL)
 			if err != nil {
 				logger.Error("could not get youtube title",
-							"err", err)
-				http.Error(w, "could not get youtube title", http.StatusBadGateway)	
+					"err", err)
+				http.Error(w, "could not get youtube title", http.StatusBadGateway)
 				return
 			}
 
@@ -185,18 +185,18 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 			article, err := readability.FromURL(parsedURL.String(), maxPageLoadTime)
 			if err != nil {
 				logger.Error("could not parse url",
-							"url", parsedURL.String(),
-							"error", err)
-				http.Error(w, "could not parse url", http.StatusBadGateway)	
+					"url", parsedURL.String(),
+					"error", err)
+				http.Error(w, "could not parse url", http.StatusBadGateway)
 				return
 			}
 
-			err = article.RenderText(&articleText_buf) 
+			err = article.RenderText(&articleText_buf)
 			if err != nil {
 				logger.Error("could not render article text",
-							"url", parsedURL.String(),
-							"error", err)
-				http.Error(w, "could not render article text", http.StatusBadGateway)	
+					"url", parsedURL.String(),
+					"error", err)
+				http.Error(w, "could not render article text", http.StatusBadGateway)
 				return
 			}
 
@@ -209,16 +209,16 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		result := db.Create(&link)
 		if result.Error != nil {
 			logger.Error("could not save url",
-						"error", result.Error)
-			http.Error(w, "could not save url", http.StatusInternalServerError)	
+				"error", result.Error)
+			http.Error(w, "could not save url", http.StatusInternalServerError)
 			return
 		}
 
 		logger.Info("link created",
-					"id", link.ID,
-					"url", link.Url,
-					"title", link.Title,
-					"word_count", link.WordCount)
+			"id", link.ID,
+			"url", link.Url,
+			"title", link.Title,
+			"word_count", link.WordCount)
 
 		w.WriteHeader(http.StatusCreated)
 	}
@@ -231,8 +231,8 @@ func getLinks(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		result := db.Find(&links)
 		if result.Error != nil {
 			logger.Error("could not get links from db",
-						"error", result.Error)
-			http.Error(w, "could not get links from db", http.StatusInternalServerError)	
+				"error", result.Error)
+			http.Error(w, "could not get links from db", http.StatusInternalServerError)
 			return
 		}
 
@@ -242,7 +242,7 @@ func getLinks(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK) // need to write statuscode before writing to avoid superfluous call
-		json.NewEncoder(w).Encode(links) 
+		json.NewEncoder(w).Encode(links)
 	}
 }
 
@@ -251,24 +251,24 @@ func pickLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		minutesParam := r.URL.Query().Get("minutes")
 		if minutesParam == "" {
 			logger.Error("missing minutes",
-						"minutes", minutesParam)
-			http.Error(w, "missing minutes", http.StatusBadRequest)	
+				"minutes", minutesParam)
+			http.Error(w, "missing minutes", http.StatusBadRequest)
 			return
 		}
 
 		minutes, err := strconv.Atoi(minutesParam)
 		if err != nil {
 			logger.Error("minute value was not a number",
-						"error", err)
-			http.Error(w, 
-						"minutes value was not a number", http.StatusBadRequest)	
+				"error", err)
+			http.Error(w,
+				"minutes value was not a number", http.StatusBadRequest)
 			return
 		}
 
 		if minutes <= 0 {
 			logger.Error("minutes must be a positive integer",
-						"minutes", minutes)
-			http.Error(w, "minutes must be a positive integer", http.StatusBadRequest)	
+				"minutes", minutes)
+			http.Error(w, "minutes must be a positive integer", http.StatusBadRequest)
 			return
 		}
 
@@ -282,18 +282,18 @@ func pickLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 			First(&recommendation)
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
 			logger.Error("nothing in the library fits the given timeframe",
-						"error", result.Error)
-			http.Error(w, "nothing in the library fits the given timeframe", http.StatusNotFound)	
+				"error", result.Error)
+			http.Error(w, "nothing in the library fits the given timeframe", http.StatusNotFound)
 			return
 		} else if result.Error != nil {
 			logger.Error("error getting recommendation from database",
-						"error", result.Error)
-			http.Error(w, "error getting recommendation from database", http.StatusInternalServerError)	
+				"error", result.Error)
+			http.Error(w, "error getting recommendation from database", http.StatusInternalServerError)
 			return
 		}
 
 		recommendation.EstimatedSecs = calculateReadingTimeSecs(recommendation.WordCount, UserWPM)
-		
+
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(recommendation)
@@ -310,7 +310,7 @@ func main() {
 	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
 	if err != nil {
 		logger.Error("db failed to connect",
-					"error", err)
+			"error", err)
 		os.Exit(1)
 	}
 
@@ -323,17 +323,17 @@ func main() {
 	err = db.AutoMigrate(&Link{})
 	if err != nil {
 		logger.Error("db migration failed",
-					"error", err)
+			"error", err)
 		os.Exit(1)
 	}
 
 	logger.Info("server started",
-				"port", 8080)
+		"port", 8080)
 
 	err = http.ListenAndServe(":8080", nil)
 	if err != nil {
 		logger.Error("server failed",
-					"error", err)
+			"error", err)
 		os.Exit(1)
 	}
 }
