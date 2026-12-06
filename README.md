@@ -9,9 +9,9 @@ a bookmarks reading queue that picks what fits your free time
 ### misc go
 
 - `go build .`
-- `go test ./...`
-- `go mod tidy`
 - `go test -v ./...`
+- `go mod tidy`
+- `go fmt ./...`
 
 ### backend server
 
