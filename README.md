@@ -11,6 +11,7 @@ a bookmarks reading queue that picks what fits your free time
 - `go build .`
 - `go test ./...`
 - `go mod tidy`
+- `go test -v ./...`
 
 ### backend server
 
