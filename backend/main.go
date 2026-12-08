@@ -23,6 +23,7 @@ import (
 const UserWPM = 200
 const maxUploadSize = 1 << 20           // 1mb
 const maxPageLoadTime = 5 * time.Second // 5s
+const maxReadingTime = 2 * time.Hour // prevents long times from forgetting to click done
 
 type youtubeOEmbed struct {
 	Title string `json:"title"`
@@ -41,8 +42,23 @@ type Link struct {
 	WordCount     int
 	TimeSpentSecs int
 	EstimatedSecs int        `gorm:"-"`
-	ReadAt        *time.Time // time or nil
+	FinishedAt    *time.Time // time or nil
 	CreatedAt     time.Time
+}
+
+type EventType string;
+const (
+	EventStarted EventType = "started"
+	EventFinished EventType = "finished"
+	EventSkipped EventType = "skipped"
+)
+
+type ReadEvent struct {
+	ID string // unique per device
+	LinkID uint 
+	Type EventType
+	DeviceCreatedAt time.Time
+	CreatedAt time.Time
 }
 
 func healthz(logger *slog.Logger) http.HandlerFunc {
@@ -275,7 +291,7 @@ func pickLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		maxWords := minutes * UserWPM
 		recommendation := Link{}
 
-		result := db.Where("read_at IS NULL").
+		result := db.Where("finished_at IS NULL").
 			Where("0 < word_count AND word_count <= ?", maxWords).
 			Where("type = ?", "article").
 			Order("created_at ASC").
@@ -300,6 +316,41 @@ func pickLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	}
 }
 
+func calculateTimeSpent(events []ReadEvent) (*time.Time, int) {
+	var latestFinished time.Time
+	for _, event := range events {
+		if event.Type == EventFinished && event.DeviceCreatedAt.After(latestFinished) {
+			latestFinished = event.DeviceCreatedAt
+		}
+	}
+	if latestFinished.IsZero() {
+		return nil, 0
+	}
+
+	var latestStarted time.Time
+	for _, event := range events {
+		// latestStarted < curr event created at < latestfinished
+		if event.Type == EventStarted && event.DeviceCreatedAt.After(latestStarted) && event.DeviceCreatedAt.Before(latestFinished) {
+			latestStarted = event.DeviceCreatedAt
+		}
+	}
+	if latestStarted.IsZero() {
+		return &latestFinished, 0
+	}
+
+	timeTook := latestFinished.Sub(latestStarted)
+	if timeTook <= 0 {
+		return &latestFinished, 0
+	}
+	if timeTook > maxReadingTime {
+		return &latestFinished, 0
+	}
+
+	timeTookSeconds := int(timeTook.Seconds())
+
+	return &latestFinished, timeTookSeconds
+}
+
 func main() {
 	dbPath := os.Getenv("DB_PATH")
 	if dbPath == "" {
@@ -318,7 +369,7 @@ func main() {
 	http.HandleFunc("GET /api/readyz", readyz(db, logger))
 	http.HandleFunc("POST /api/links", saveLink(db, logger))
 	http.HandleFunc("GET /api/links", getLinks(db, logger))
-	http.HandleFunc("GET /api/pick", pickLink(db, logger))
+	http.HandleFunc("GET /api/pick", pickLink(db, logger)) // takes the ?minutes=X param
 
 	err = db.AutoMigrate(&Link{})
 	if err != nil {
