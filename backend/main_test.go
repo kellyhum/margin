@@ -86,6 +86,13 @@ func saveTestLink(t *testing.T, db *gorm.DB, link Link) {
 	}
 }
 
+func newTestEvent(eventType EventType, deviceCreatedAt time.Time) ReadEvent {
+	return ReadEvent{
+		Type:            eventType,
+		DeviceCreatedAt: deviceCreatedAt,
+	}
+}
+
 func findLinkByTitle(links []Link, title string) *Link {
 	for i := range links {
 		if links[i].Title == title {
@@ -147,6 +154,161 @@ func TestCalculateReadingTimeSecs(t *testing.T) {
 			if got != testCase.want {
 				t.Errorf("calculateReadingTimeSecs(%d, %d) = %d, want %d",
 					testCase.numWords, testCase.wpm, got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestCalculateTimeSpent(t *testing.T) {
+	start := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	nextDay := start.Add(24 * time.Hour)
+
+	testCases := []struct {
+		name           string
+		events         []ReadEvent
+		wantFinished   bool
+		wantFinishedAt time.Time
+		wantSecs       int
+	}{
+		{
+			name:         "no events",
+			events:       []ReadEvent{},
+			wantFinished: false,
+			wantSecs:     0,
+		},
+		{
+			name: "started but not finished",
+			events: []ReadEvent{
+				newTestEvent(EventStarted, start),
+			},
+			wantFinished: false,
+			wantSecs:     0,
+		},
+		{
+			name: "started then finished",
+			events: []ReadEvent{
+				newTestEvent(EventStarted, start),
+				newTestEvent(EventFinished, start.Add(10*time.Minute)),
+			},
+			wantFinished:   true,
+			wantFinishedAt: start.Add(10 * time.Minute),
+			wantSecs:       600,
+		},
+		{
+			name: "finished with no start",
+			events: []ReadEvent{
+				newTestEvent(EventFinished, start),
+			},
+			wantFinished:   true,
+			wantFinishedAt: start,
+			wantSecs:       0,
+		},
+		{
+			name: "only start is after the finish",
+			events: []ReadEvent{
+				newTestEvent(EventFinished, start),
+				newTestEvent(EventStarted, start.Add(5*time.Minute)),
+			},
+			wantFinished:   true,
+			wantFinishedAt: start,
+			wantSecs:       0,
+		},
+		{
+			name: "start and finish at the same moment",
+			events: []ReadEvent{
+				newTestEvent(EventStarted, start),
+				newTestEvent(EventFinished, start),
+			},
+			wantFinished:   true,
+			wantFinishedAt: start,
+			wantSecs:       0,
+		},
+		{
+			name: "over the cap",
+			events: []ReadEvent{
+				newTestEvent(EventStarted, start),
+				newTestEvent(EventFinished, start.Add(7*time.Hour)),
+			},
+			wantFinished:   true,
+			wantFinishedAt: start.Add(7 * time.Hour),
+			wantSecs:       0,
+		},
+		{
+			name: "events out of order",
+			events: []ReadEvent{
+				newTestEvent(EventFinished, start.Add(10*time.Minute)),
+				newTestEvent(EventStarted, start),
+			},
+			wantFinished:   true,
+			wantFinishedAt: start.Add(10 * time.Minute),
+			wantSecs:       600,
+		},
+		{
+			name: "double tap on read",
+			events: []ReadEvent{
+				newTestEvent(EventStarted, start),
+				newTestEvent(EventStarted, start.Add(2*time.Second)),
+				newTestEvent(EventFinished, start.Add(10*time.Minute)),
+			},
+			wantFinished:   true,
+			wantFinishedAt: start.Add(10 * time.Minute),
+			wantSecs:       598,
+		},
+		{
+			name: "skipped is ignored",
+			events: []ReadEvent{
+				newTestEvent(EventStarted, start),
+				newTestEvent(EventSkipped, start.Add(1*time.Minute)),
+				newTestEvent(EventFinished, start.Add(10*time.Minute)),
+			},
+			wantFinished:   true,
+			wantFinishedAt: start.Add(10 * time.Minute),
+			wantSecs:       600,
+		},
+		{
+			name: "re-read keeps the newest read",
+			events: []ReadEvent{
+				newTestEvent(EventStarted, start),
+				newTestEvent(EventFinished, start.Add(10*time.Minute)),
+				newTestEvent(EventStarted, nextDay),
+				newTestEvent(EventFinished, nextDay.Add(5*time.Minute)),
+			},
+			wantFinished:   true,
+			wantFinishedAt: nextDay.Add(5 * time.Minute),
+			wantSecs:       300,
+		},
+		{
+			name: "re-read still in progress keeps the old read",
+			events: []ReadEvent{
+				newTestEvent(EventStarted, start),
+				newTestEvent(EventFinished, start.Add(10*time.Minute)),
+				newTestEvent(EventStarted, nextDay),
+			},
+			wantFinished:   true,
+			wantFinishedAt: start.Add(10 * time.Minute),
+			wantSecs:       600,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			finishedAt, secs := calculateTimeSpent(testCase.events)
+
+			if !testCase.wantFinished {
+				if finishedAt != nil {
+					t.Errorf("finishedAt = %v, want nil", *finishedAt)
+				}
+			} else {
+				if finishedAt == nil {
+					t.Fatalf("finishedAt = nil, want %v", testCase.wantFinishedAt)
+				}
+				if !finishedAt.Equal(testCase.wantFinishedAt) {
+					t.Errorf("finishedAt = %v, want %v", *finishedAt, testCase.wantFinishedAt)
+				}
+			}
+
+			if secs != testCase.wantSecs {
+				t.Errorf("secs = %d, want %d", secs, testCase.wantSecs)
 			}
 		})
 	}
@@ -309,10 +471,10 @@ func TestPickLinkPicksOldestThatFits(t *testing.T) {
 
 	threeDaysAgo := time.Now().Add(-72 * time.Hour)
 	twoDaysAgo := time.Now().Add(-48 * time.Hour)
-	readAt := time.Now()
+	finishedAt := time.Now()
 
 	saveTestLink(t, db, Link{Url: "https://example.com/long", Title: "Too long", Type: "article", WordCount: 5000, CreatedAt: threeDaysAgo})
-	saveTestLink(t, db, Link{Url: "https://example.com/read", Title: "Already read", Type: "article", WordCount: 1000, ReadAt: &readAt, CreatedAt: threeDaysAgo})
+	saveTestLink(t, db, Link{Url: "https://example.com/read", Title: "Already read", Type: "article", WordCount: 1000, FinishedAt: &finishedAt, CreatedAt: threeDaysAgo})
 	saveTestLink(t, db, Link{Url: "https://youtu.be/abc", Title: "A video", Type: "video", WordCount: 0, CreatedAt: threeDaysAgo})
 	saveTestLink(t, db, Link{Url: "https://x.com/someone/status/1", Title: "An x post", Type: "x post", WordCount: 42, CreatedAt: threeDaysAgo})
 	saveTestLink(t, db, Link{Url: "https://example.com/old", Title: "Old and fits", Type: "article", WordCount: 1000, CreatedAt: twoDaysAgo})

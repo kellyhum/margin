@@ -5,7 +5,7 @@ export type Link = {
     Type: string;
     WordCount: number;
     Category?: string; // "learn" | "fun" | "work" | "someday"
-    ReadAt: string | null;
+    FinishedAt: string | null;
     TimeSpentSecs: number;
     EstimatedSecs: number;
     CreatedAt: string;

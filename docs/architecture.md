@@ -45,16 +45,20 @@ in summary, the core issue is that: saving a link doesn't mean i'll actually go 
 
 ### architecture decisions
 
-- how would rediscovery work?
-    - pull, not push: the "i have N min" picker in the popup and phone app is the main way back in
-    - picker favors links that have waited longest, so nothing gets buried
-    - email rollup -> maybe later, not v1
-- save links
-    - chrome extension -> works across mac/windows, still has the same 1-2 step clicks as the usual saving a bookmark normally in chrome
-    - iphone shortcut -> only way into the iphone share sheet without a native app
-    - raycast -> i already use raycast, so a shortcut that saves the link in my clipboard is a nice later add-on
-- autonomous collection creation
-    - automatically organize into collections but also allow users to move links around manually and add collection descriptions (which are also used for embeddings)
+- time tracking (reading start/end time). context: atp in time, the link struct only has readat and createdat, no start time hence why i'm thinking about this problem rn
+    - have the link struct in the db track starttime + endtime (curr only tracks endtime (readat))
+        - easy to track across multiple devices bc saves to 1 central place
+        - bc needs server u can't access it offline
+            - but there's probably a workaround?
+    - only frontend tracks time -> sends to backend once "done" is clicked
+        - can't track across multiple devices b/c mac doesn't have access to the iphone starttime
+        - but offline access bc storing in frontend and only push to backend when needed
+    - outbox pattern? like the one used in messaging (used in intern project before)
+        - essentially like have the link struct in the db track start/end time
+        - to solve the offline access problem u could have an outbox where
+            - if u mark a link as start/end -> it pushes a row to the outbox table
+            - when ur back online the table pushes -> server
+        - multidevice still works bc its still one source of truth (server)
 
 ### proposed tech stack
 
