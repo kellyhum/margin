@@ -35,7 +35,7 @@ func newTestDB(t *testing.T) *gorm.DB {
 	}
 	sqlDB.SetMaxOpenConns(1)
 
-	err = db.AutoMigrate(&Link{})
+	err = db.AutoMigrate(&Link{}, &ReadEvent{})
 	if err != nil {
 		t.Fatalf("could not migrate test db: %v", err)
 	}
@@ -84,6 +84,32 @@ func saveTestLink(t *testing.T, db *gorm.DB, link Link) {
 	if result.Error != nil {
 		t.Fatalf("could not save test link %q: %v", link.Title, result.Error)
 	}
+}
+
+func countReadEvents(t *testing.T, db *gorm.DB) int64 {
+	t.Helper()
+
+	var count int64
+
+	result := db.Model(&ReadEvent{}).Count(&count)
+	if result.Error != nil {
+		t.Fatalf("could not count read events: %v", result.Error)
+	}
+
+	return count
+}
+
+func loadLink(t *testing.T, db *gorm.DB, linkID uint) Link {
+	t.Helper()
+
+	var link Link
+
+	result := db.First(&link, linkID)
+	if result.Error != nil {
+		t.Fatalf("could not load link %d: %v", linkID, result.Error)
+	}
+
+	return link
 }
 
 func newTestEvent(eventType EventType, deviceCreatedAt time.Time) ReadEvent {
@@ -497,5 +523,169 @@ func TestPickLinkPicksOldestThatFits(t *testing.T) {
 
 	if pickedLink.EstimatedSecs != 300 {
 		t.Errorf("EstimatedSecs = %d, want 300", pickedLink.EstimatedSecs)
+	}
+}
+
+func TestUpdateLinkObj(t *testing.T) {
+	db := newTestDB(t)
+
+	start := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	finish := start.Add(10 * time.Minute)
+
+	saveTestLink(t, db, Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000})
+
+	startedEvent := ReadEvent{ID: "event-1", LinkID: 1, Type: EventStarted, DeviceCreatedAt: start}
+	finishedEvent := ReadEvent{ID: "event-2", LinkID: 1, Type: EventFinished, DeviceCreatedAt: finish}
+
+	result := db.Create(&startedEvent)
+	if result.Error != nil {
+		t.Fatalf("could not save started event: %v", result.Error)
+	}
+
+	result = db.Create(&finishedEvent)
+	if result.Error != nil {
+		t.Fatalf("could not save finished event: %v", result.Error)
+	}
+
+	err := updateLinkObj(db, 1)
+	if err != nil {
+		t.Fatalf("updateLinkObj returned an error: %v", err)
+	}
+
+	link := loadLink(t, db, 1)
+
+	if link.FinishedAt == nil {
+		t.Fatalf("FinishedAt = nil, want %v", finish)
+	}
+	if !link.FinishedAt.Equal(finish) {
+		t.Errorf("FinishedAt = %v, want %v", *link.FinishedAt, finish)
+	}
+
+	if link.TimeSpentSecs != 600 {
+		t.Errorf("TimeSpentSecs = %d, want 600", link.TimeSpentSecs)
+	}
+}
+
+func TestSaveEventsRejectsBadInput(t *testing.T) {
+	testCases := []struct {
+		name       string
+		body       string
+		wantStatus int
+	}{
+		{name: "not json", body: "oops", wantStatus: http.StatusBadRequest},
+		{name: "empty body", body: "", wantStatus: http.StatusBadRequest},
+		{name: "empty list", body: `[]`, wantStatus: http.StatusBadRequest},
+		{name: "missing id", body: `[{"linkId": 1, "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"}]`, wantStatus: http.StatusBadRequest},
+		{name: "missing link id", body: `[{"id": "event-1", "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"}]`, wantStatus: http.StatusBadRequest},
+		{name: "unknown type", body: `[{"id": "event-1", "linkId": 1, "type": "paused", "deviceCreatedAt": "2026-12-07T09:00:00Z"}]`, wantStatus: http.StatusBadRequest},
+		{name: "missing time", body: `[{"id": "event-1", "linkId": 1, "type": "started"}]`, wantStatus: http.StatusBadRequest},
+		{name: "time far in the future", body: `[{"id": "event-1", "linkId": 1, "type": "started", "deviceCreatedAt": "2099-01-01T00:00:00Z"}]`, wantStatus: http.StatusBadRequest},
+		{name: "one bad event in the list", body: `[{"id": "event-1", "linkId": 1, "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"}, {"id": "event-2", "linkId": 1, "type": "paused", "deviceCreatedAt": "2026-12-07T09:10:00Z"}]`, wantStatus: http.StatusBadRequest},
+		{name: "link does not exist", body: `[{"id": "event-1", "linkId": 99, "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"}]`, wantStatus: http.StatusNotFound},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			db := newTestDB(t)
+			saveTestLink(t, db, Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000})
+
+			handler := saveEvents(db, newTestLogger())
+			recorder := sendRequest(handler, http.MethodPost, "/api/events", testCase.body)
+
+			checkStatus(t, recorder, testCase.wantStatus)
+
+			count := countReadEvents(t, db)
+			if count != 0 {
+				t.Errorf("saved %d read events, want 0", count)
+			}
+		})
+	}
+}
+
+func TestSaveEventsUpdatesLink(t *testing.T) {
+	db := newTestDB(t)
+	saveTestLink(t, db, Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000})
+
+	handler := saveEvents(db, newTestLogger())
+	body := `[
+		{"id": "event-1", "linkId": 1, "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"},
+		{"id": "event-2", "linkId": 1, "type": "finished", "deviceCreatedAt": "2026-12-07T09:10:00Z"}
+	]`
+	recorder := sendRequest(handler, http.MethodPost, "/api/events", body)
+
+	checkStatus(t, recorder, http.StatusOK)
+
+	count := countReadEvents(t, db)
+	if count != 2 {
+		t.Errorf("saved %d read events, want 2", count)
+	}
+
+	link := loadLink(t, db, 1)
+	wantFinishedAt := time.Date(2026, 12, 7, 9, 10, 0, 0, time.UTC)
+
+	if link.FinishedAt == nil {
+		t.Fatalf("FinishedAt = nil, want %v", wantFinishedAt)
+	}
+	if !link.FinishedAt.Equal(wantFinishedAt) {
+		t.Errorf("FinishedAt = %v, want %v", *link.FinishedAt, wantFinishedAt)
+	}
+
+	if link.TimeSpentSecs != 600 {
+		t.Errorf("TimeSpentSecs = %d, want 600", link.TimeSpentSecs)
+	}
+}
+
+func TestSaveEventsIgnoresDuplicates(t *testing.T) {
+	db := newTestDB(t)
+	saveTestLink(t, db, Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000})
+
+	handler := saveEvents(db, newTestLogger())
+	body := `[
+		{"id": "event-1", "linkId": 1, "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"},
+		{"id": "event-2", "linkId": 1, "type": "finished", "deviceCreatedAt": "2026-12-07T09:10:00Z"}
+	]`
+
+	firstRecorder := sendRequest(handler, http.MethodPost, "/api/events", body)
+	checkStatus(t, firstRecorder, http.StatusOK)
+
+	secondRecorder := sendRequest(handler, http.MethodPost, "/api/events", body)
+	checkStatus(t, secondRecorder, http.StatusOK)
+
+	count := countReadEvents(t, db)
+	if count != 2 {
+		t.Errorf("saved %d read events, want 2", count)
+	}
+
+	link := loadLink(t, db, 1)
+	if link.TimeSpentSecs != 600 {
+		t.Errorf("TimeSpentSecs = %d, want 600", link.TimeSpentSecs)
+	}
+}
+
+func TestSaveEventsOutOfOrder(t *testing.T) {
+	db := newTestDB(t)
+	saveTestLink(t, db, Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000})
+
+	handler := saveEvents(db, newTestLogger())
+
+	finishedBody := `[{"id": "event-2", "linkId": 1, "type": "finished", "deviceCreatedAt": "2026-12-07T09:10:00Z"}]`
+	firstRecorder := sendRequest(handler, http.MethodPost, "/api/events", finishedBody)
+	checkStatus(t, firstRecorder, http.StatusOK)
+
+	linkAfterFinish := loadLink(t, db, 1)
+	if linkAfterFinish.FinishedAt == nil {
+		t.Errorf("FinishedAt = nil after the finished event, want a time")
+	}
+	if linkAfterFinish.TimeSpentSecs != 0 {
+		t.Errorf("TimeSpentSecs = %d before the start arrives, want 0", linkAfterFinish.TimeSpentSecs)
+	}
+
+	startedBody := `[{"id": "event-1", "linkId": 1, "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"}]`
+	secondRecorder := sendRequest(handler, http.MethodPost, "/api/events", startedBody)
+	checkStatus(t, secondRecorder, http.StatusOK)
+
+	linkAfterStart := loadLink(t, db, 1)
+	if linkAfterStart.TimeSpentSecs != 600 {
+		t.Errorf("TimeSpentSecs = %d after the start arrives, want 600", linkAfterStart.TimeSpentSecs)
 	}
 }
