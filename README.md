@@ -23,7 +23,10 @@ in terminal 2
 
 - `curl -i http://localhost:8080/api/healthz`
 - `curl -i http://localhost:8080/api/readyz`
-- `curl -i -X POST http://localhost:8080/api/links -H "Content-Type: application/json" -d '{"url": "<url>"}`
+- `curl -i -X POST http://localhost:8080/api/links -H "Content-Type: application/json" -d '{"url": "<url>"}'`
+- `curl -i http://localhost:8080/api/links`
+- `curl -i "http://localhost:8080/api/pick?minutes=<minutes>"`
+- `curl -i -X POST http://localhost:8080/api/events -H "Content-Type: application/json" -d '[{"id": "<event id>", "linkId": <link id>, "type": "<started|finished|skipped>", "deviceCreatedAt": "<time>"}]'`
 
 ### viewing db logs
 
