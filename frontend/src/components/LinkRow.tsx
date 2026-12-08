@@ -17,7 +17,7 @@ export function LinkRow({ link }: LinkRowProps) {
         >
             <span className="text-row leading-snug transition-colors group-hover:text-accent">
                 {link.Title || siteOf(link.Url)}
-                {link.ReadAt && (
+                {link.FinishedAt && (
                     <span className="font-mono text-xs text-muted">
                         {" "}
                         · read

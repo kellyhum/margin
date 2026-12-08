@@ -371,7 +371,7 @@ func main() {
 	http.HandleFunc("GET /api/links", getLinks(db, logger))
 	http.HandleFunc("GET /api/pick", pickLink(db, logger)) // takes the ?minutes=X param
 
-	err = db.AutoMigrate(&Link{})
+	err = db.AutoMigrate(&Link{}, &ReadEvent{})
 	if err != nil {
 		logger.Error("db migration failed",
 			"error", err)

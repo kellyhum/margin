@@ -31,10 +31,10 @@ const defaultFilters: Filters = {
 
 function matchesStatus(link: Link, status: Status): boolean {
     if (status === "unread") {
-        return link.ReadAt === null;
+        return link.FinishedAt === null;
     }
     if (status === "read") {
-        return link.ReadAt !== null;
+        return link.FinishedAt !== null;
     }
     return true;
 }
@@ -141,10 +141,10 @@ function getStats(links: Link[]) {
     let readThisWeek = 0;
 
     for (const link of links) {
-        if (link.ReadAt === null) {
+        if (link.FinishedAt === null) {
             unreadCount += 1;
             unreadMinutes += readingMinutes(link.EstimatedSecs) ?? 0;
-        } else if (new Date(link.ReadAt).getTime() >= weekAgo) {
+        } else if (new Date(link.FinishedAt).getTime() >= weekAgo) {
             readThisWeek += 1;
         }
     }
