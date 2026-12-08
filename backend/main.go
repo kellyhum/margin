@@ -13,6 +13,7 @@ import (
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"bytes"
 	"errors"
@@ -23,7 +24,8 @@ import (
 const UserWPM = 200
 const maxUploadSize = 1 << 20           // 1mb
 const maxPageLoadTime = 5 * time.Second // 5s
-const maxReadingTime = 2 * time.Hour // prevents long times from forgetting to click done
+const maxReadingTime = 2 * time.Hour    // prevents long times from forgetting to click done
+const maxClockOffset = 5 * time.Minute  // diff devices can have slightly (marginally) diff times
 
 type youtubeOEmbed struct {
 	Title string `json:"title"`
@@ -46,19 +48,27 @@ type Link struct {
 	CreatedAt     time.Time
 }
 
-type EventType string;
+type EventType string
+
 const (
-	EventStarted EventType = "started"
+	EventStarted  EventType = "started"
 	EventFinished EventType = "finished"
-	EventSkipped EventType = "skipped"
+	EventSkipped  EventType = "skipped"
 )
 
 type ReadEvent struct {
-	ID string // unique per device
-	LinkID uint 
-	Type EventType
+	ID              string // unique per event on the device
+	LinkID          uint
+	Type            EventType
 	DeviceCreatedAt time.Time
-	CreatedAt time.Time
+	CreatedAt       time.Time
+}
+
+type eventRequest struct {
+	ID              string    `json:"id"`
+	LinkID          uint      `json:"linkId"`
+	Type            EventType `json:"type"`
+	DeviceCreatedAt time.Time `json:"deviceCreatedAt"`
 }
 
 func healthz(logger *slog.Logger) http.HandlerFunc {
@@ -351,6 +361,135 @@ func calculateTimeSpent(events []ReadEvent) (*time.Time, int) {
 	return &latestFinished, timeTookSeconds
 }
 
+func updateLinkObj(tx *gorm.DB, linkID uint) error {
+	readEvents := []ReadEvent{}
+	result := tx.Where("link_id = ?", linkID).Find(&readEvents)
+	if result.Error != nil {
+		return fmt.Errorf("could not get read events from db: %w", result.Error)
+	}
+
+	finishedAt, timeTookSecs := calculateTimeSpent(readEvents)
+
+	result = tx.Model(&Link{}).Where("id = ?", linkID).
+		Updates(map[string]any{"finished_at": finishedAt, "time_spent_secs": timeTookSecs})
+	if result.Error != nil {
+		return fmt.Errorf("could not update link: %w", result.Error)
+	}
+
+	return nil
+}
+
+func validateEvent(event eventRequest) error {
+	if event.ID == "" {
+		return errors.New("missing event id")
+	}
+
+	if event.LinkID == 0 {
+		return errors.New("missing link id")
+	}
+
+	if event.Type != EventStarted && event.Type != EventFinished && event.Type != EventSkipped {
+		return fmt.Errorf("unknown event type: %q", event.Type)
+	}
+
+	if event.DeviceCreatedAt.IsZero() {
+		return errors.New("missing deviceCreatedAt")
+	}
+
+	if event.DeviceCreatedAt.After(time.Now().Add(maxClockOffset)) {
+		return errors.New("deviceCreatedAt is in the future")
+	}
+
+	return nil
+}
+
+func saveEvents(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
+
+		var eventRequests []eventRequest
+		err := json.NewDecoder(r.Body).Decode(&eventRequests)
+		if err != nil {
+			logger.Error("could not parse events body",
+				"error", err)
+			http.Error(w, "could not parse events body", http.StatusBadRequest)
+			return
+		}
+
+		if len(eventRequests) == 0 {
+			logger.Error("no events sent")
+			http.Error(w, "no events sent", http.StatusBadRequest)
+			return
+		}
+
+		readEvents := []ReadEvent{}
+		linkIDs := map[uint]bool{}
+
+		for _, eventRequest := range eventRequests {
+			err := validateEvent(eventRequest)
+			if err != nil {
+				logger.Error("invalid event",
+					"id", eventRequest.ID,
+					"error", err)
+				http.Error(w, "invalid event: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+
+			readEvent := ReadEvent{
+				ID:              eventRequest.ID,
+				LinkID:          eventRequest.LinkID,
+				Type:            eventRequest.Type,
+				DeviceCreatedAt: eventRequest.DeviceCreatedAt,
+			}
+			readEvents = append(readEvents, readEvent)
+			linkIDs[eventRequest.LinkID] = true
+		}
+
+		for linkID := range linkIDs {
+			result := db.First(&Link{}, linkID)
+			if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+				logger.Error("link does not exist",
+					"link_id", linkID)
+				http.Error(w, "link does not exist", http.StatusNotFound)
+				return
+			} else if result.Error != nil {
+				logger.Error("could not check link",
+					"link_id", linkID,
+					"error", result.Error)
+				http.Error(w, "could not check link", http.StatusInternalServerError)
+				return
+			}
+		}
+
+		err = db.Transaction(func(tx *gorm.DB) error {
+			result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&readEvents)
+			if result.Error != nil {
+				return fmt.Errorf("could not save read events: %w", result.Error)
+			}
+
+			for linkID := range linkIDs {
+				err := updateLinkObj(tx, linkID)
+				if err != nil {
+					return err
+				}
+			}
+
+			return nil
+		})
+		if err != nil {
+			logger.Error("could not save events",
+				"error", err)
+			http.Error(w, "could not save events", http.StatusInternalServerError)
+			return
+		}
+
+		logger.Info("events saved",
+			"count", len(readEvents))
+
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
 func main() {
 	dbPath := os.Getenv("DB_PATH")
 	if dbPath == "" {
@@ -370,6 +509,7 @@ func main() {
 	http.HandleFunc("POST /api/links", saveLink(db, logger))
 	http.HandleFunc("GET /api/links", getLinks(db, logger))
 	http.HandleFunc("GET /api/pick", pickLink(db, logger)) // takes the ?minutes=X param
+	http.HandleFunc("POST /api/events", saveEvents(db, logger))
 
 	err = db.AutoMigrate(&Link{}, &ReadEvent{})
 	if err != nil {
