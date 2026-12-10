@@ -4,6 +4,7 @@ import { fetchLinks } from "../lib/api";
 import { formatDuration, monthLabel, readingMinutes } from "../lib/format";
 import { LinkRow } from "../components/LinkRow";
 import { Select } from "../components/Select";
+import { Header, pillClass } from "../components/Header";
 
 type Status = "unread" | "read" | "all";
 type Length = "any" | "short" | "medium" | "long";
@@ -223,7 +224,7 @@ export function Library() {
 
     return (
         <div className="mx-auto flex max-w-170 flex-col gap-8 px-6 py-12">
-            <Header />
+            <Header current="library" />
 
             <main className="flex flex-col gap-4">
                 <h1 className="text-title font-medium tracking-tight">
@@ -269,46 +270,6 @@ export function Library() {
 }
 
 // ---------- pieces of the page ----------
-
-// shared look for the nav links and the status pills
-function pillClass(isActive: boolean): string {
-    if (isActive) {
-        return "cursor-pointer rounded-md bg-accent/12 px-2.5 py-0.5 text-accent";
-    }
-    return "cursor-pointer rounded-md px-2.5 py-0.5 text-muted hover:text-ink";
-}
-
-function Header() {
-    return (
-        <header className="flex flex-wrap items-baseline justify-between gap-3">
-            <a
-                className="inline-flex items-center gap-2 text-row font-medium"
-                href="/"
-            >
-                <span
-                    className="size-2.5 rounded-xs bg-accent"
-                    aria-hidden="true"
-                />
-                margin
-            </a>
-            <nav className="flex gap-1 font-mono text-nav" aria-label="Main">
-                <a
-                    className={pillClass(true)}
-                    href="/library"
-                    aria-current="page"
-                >
-                    library
-                </a>
-                <a className={pillClass(false)} href="/history">
-                    history
-                </a>
-                <a className={pillClass(false)} href="/settings">
-                    settings
-                </a>
-            </nav>
-        </header>
-    );
-}
 
 type FilterBarProps = {
     filters: Filters;
