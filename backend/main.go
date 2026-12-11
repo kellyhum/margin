@@ -36,16 +36,16 @@ type inputRequest struct {
 }
 
 type Link struct {
-	ID            uint `gorm:"primaryKey"`
-	Url           string
-	Title         string
-	Type          string
-	Category      *string // e.g. "learn", "fun", "tech", etc
-	WordCount     int
-	TimeSpentSecs int
-	EstimatedSecs int        `gorm:"-"`
-	FinishedAt    *time.Time // time or nil
-	CreatedAt     time.Time
+	ID            uint       `gorm:"primaryKey" json:"id"`
+	Url           string     `json:"url"`
+	Title         string     `json:"title"`
+	Type          string     `json:"type"`
+	Category      *string    `json:"category"` // e.g. "learn", "fun", "tech", etc
+	WordCount     int        `json:"wordCount"`
+	TimeSpentSecs int        `json:"timeSpentSecs"`
+	EstimatedSecs int        `gorm:"-" json:"estimatedSecs"`
+	FinishedAt    *time.Time `json:"finishedAt"` // time or nil
+	CreatedAt     time.Time  `json:"createdAt"`
 }
 
 type EventType string
@@ -305,16 +305,20 @@ func pickLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 			Where("0 < word_count AND word_count <= ?", maxWords).
 			Where("type = ?", "article").
 			Order("created_at ASC").
-			First(&recommendation)
-		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-			logger.Error("nothing in the library fits the given timeframe",
-				"error", result.Error)
-			http.Error(w, "nothing in the library fits the given timeframe", http.StatusNotFound)
-			return
-		} else if result.Error != nil {
+			Limit(1).
+			Find(&recommendation)
+		
+		if result.Error != nil {
 			logger.Error("error getting recommendation from database",
 				"error", result.Error)
 			http.Error(w, "error getting recommendation from database", http.StatusInternalServerError)
+			return
+		}
+
+		if result.RowsAffected == 0 {
+			logger.Info("nothing in the library fits the given timeframe",
+				"minutes", minutes)
+			http.Error(w, "nothing in the library fits the given timeframe", http.StatusNotFound)
 			return
 		}
 

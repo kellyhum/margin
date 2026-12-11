@@ -6,18 +6,18 @@ type LinkRowProps = {
 };
 
 export function LinkRow({ link }: LinkRowProps) {
-    const minutes = readingMinutes(link.EstimatedSecs);
+    const minutes = readingMinutes(link.estimatedSecs);
 
     return (
         <a
-            href={link.Url}
+            href={link.url}
             target="_blank"
             rel="noreferrer"
             className="group -mx-2 grid grid-cols-1 items-baseline gap-0.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent/7 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-4"
         >
             <span className="text-row leading-snug transition-colors group-hover:text-accent">
-                {link.Title || siteOf(link.Url)}
-                {link.FinishedAt && (
+                {link.title || siteOf(link.url)}
+                {link.finishedAt && (
                     <span className="font-mono text-xs text-muted">
                         {" "}
                         · read
@@ -26,12 +26,12 @@ export function LinkRow({ link }: LinkRowProps) {
             </span>
 
             <span className="flex gap-3.5 font-mono text-xs whitespace-nowrap text-muted">
-                {link.Category && <span>#{link.Category}</span>}
+                {link.category && <span>#{link.category}</span>}
                 <span className="sm:min-w-11 sm:text-right">
-                    {minutes !== null ? `${minutes}m` : link.Type}
+                    {minutes !== null ? `${minutes}m` : link.type}
                 </span>
                 <span className="sm:min-w-11 sm:text-right">
-                    {shortDate(link.CreatedAt)}
+                    {shortDate(link.createdAt)}
                 </span>
                 <span
                     aria-hidden="true"

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import type { Link } from "../lib/types";
-import { fetchPick } from "../lib/api";
+import type { EventType, Link } from "../lib/types";
+import { createEvent, fetchPick, sendEvents } from "../lib/api";
+import { getErrorMessage } from "../lib/errors";
 import { readingMinutes, siteOf } from "../lib/format";
 import { Header, pillClass } from "../components/Header";
 
@@ -31,7 +32,7 @@ function getStatusMsg(
         return "finding something…";
     }
     if (error) {
-        return `couldn't get a pick: ${error}`;
+        return `something went wrong: ${error}`;
     }
     if (pick !== null) {
         return null;
@@ -77,13 +78,13 @@ export function Pick() {
             const nextPick = await fetchPick(forMinutes, excludeIds);
 
             // the backend doesn't skip excluded ids yet, so treat a repeat as "nothing else fits"
-            if (nextPick !== null && excludeIds.includes(nextPick.ID)) {
+            if (nextPick !== null && excludeIds.includes(nextPick.id)) {
                 setPick(null);
             } else {
                 setPick(nextPick);
             }
         } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
+            setError(getErrorMessage(err));
             setPick(null);
         } finally {
             setLoading(false);
@@ -101,33 +102,59 @@ export function Pick() {
         loadPick(newMinutes, []);
     }
 
-    function handleRead() {
-        if (pick === null) {
-            return;
+    // true if the event was sent, false if it failed (the error is shown on the page)
+    async function sendEvent(
+        linkId: number,
+        type: EventType,
+    ): Promise<boolean> {
+        try {
+            await sendEvents([createEvent(linkId, type)]);
+            return true;
+        } catch (err) {
+            setError(getErrorMessage(err));
+            return false;
         }
-
-        window.open(pick.Url, "_blank", "noreferrer");
     }
 
-    function handleAnother() {
+    async function handleRead() {
         if (pick === null) {
             return;
         }
 
-        const newShownIds = [...shownIds, pick.ID];
+        // open first: browsers block new tabs that open after an await
+        window.open(pick.url, "_blank", "noreferrer");
+        await sendEvent(pick.id, "started");
+    }
+
+    async function handleAnother() {
+        if (pick === null) {
+            return;
+        }
+
+        const sent = await sendEvent(pick.id, "skipped");
+        if (!sent) {
+            return;
+        }
+
+        const newShownIds = [...shownIds, pick.id];
         setShownIds(newShownIds);
         setDoneMessage(null);
         loadPick(minutes, newShownIds);
     }
 
-    function handleDone() {
+    async function handleDone() {
         if (pick === null) {
             return;
         }
 
-        const newShownIds = [...shownIds, pick.ID];
+        const sent = await sendEvent(pick.id, "finished");
+        if (!sent) {
+            return;
+        }
+
+        const newShownIds = [...shownIds, pick.id];
         setShownIds(newShownIds);
-        setDoneMessage(`✓ finished "${pick.Title || siteOf(pick.Url)}"`);
+        setDoneMessage(`✓ finished "${pick.title || siteOf(pick.url)}"`);
         loadPick(minutes, newShownIds);
     }
 
@@ -231,29 +258,29 @@ type PickRowProps = {
 };
 
 function PickRow({ link }: PickRowProps) {
-    const minutesToRead = readingMinutes(link.EstimatedSecs);
+    const minutesToRead = readingMinutes(link.estimatedSecs);
 
     return (
         <a
-            href={link.Url}
+            href={link.url}
             target="_blank"
             rel="noreferrer"
             className="group -mx-2 flex flex-col gap-1 rounded-md px-2 py-2 transition-colors hover:bg-accent/7 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
             <span className="flex items-baseline justify-between gap-4">
                 <span className="text-row leading-snug font-medium transition-colors group-hover:text-accent">
-                    {link.Title || siteOf(link.Url)}
+                    {link.title || siteOf(link.url)}
                 </span>
                 <span className="font-mono text-xs whitespace-nowrap">
                     {minutesToRead !== null
                         ? `${minutesToRead} min`
-                        : link.Type}
+                        : link.type}
                 </span>
             </span>
             <span className="flex gap-1.5 font-mono text-xs text-muted">
-                <span>{link.Type}</span>
-                {link.Category && <span>· #{link.Category}</span>}
-                <span>· {siteOf(link.Url)}</span>
+                <span>{link.type}</span>
+                {link.category && <span>· #{link.category}</span>}
+                <span>· {siteOf(link.url)}</span>
             </span>
         </a>
     );

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Link } from "../lib/types";
 import { fetchLinks } from "../lib/api";
+import { getErrorMessage } from "../lib/errors";
 import { formatDuration, monthLabel, readingMinutes } from "../lib/format";
 import { LinkRow } from "../components/LinkRow";
 import { Select } from "../components/Select";
@@ -32,10 +33,10 @@ const defaultFilters: Filters = {
 
 function matchesStatus(link: Link, status: Status): boolean {
     if (status === "unread") {
-        return link.FinishedAt === null;
+        return link.finishedAt === null;
     }
     if (status === "read") {
-        return link.FinishedAt !== null;
+        return link.finishedAt !== null;
     }
     return true;
 }
@@ -44,7 +45,7 @@ function matchesType(link: Link, type: string): boolean {
     if (type === "all") {
         return true;
     }
-    return link.Type === type;
+    return link.type === type;
 }
 
 function matchesLength(link: Link, length: Length): boolean {
@@ -52,7 +53,7 @@ function matchesLength(link: Link, length: Length): boolean {
         return true;
     }
 
-    const minutes = readingMinutes(link.EstimatedSecs);
+    const minutes = readingMinutes(link.estimatedSecs);
     if (minutes === null) {
         return false;
     }
@@ -72,8 +73,8 @@ function matchesSearch(link: Link, search: string): boolean {
         return true;
     }
 
-    const title = link.Title.toLowerCase();
-    const url = link.Url.toLowerCase();
+    const title = link.title.toLowerCase();
+    const url = link.url.toLowerCase();
     return title.includes(query) || url.includes(query);
 }
 
@@ -100,7 +101,7 @@ function filterLinks(links: Link[], filters: Filters): Link[] {
     }
 
     // newest first
-    result.sort((a, b) => b.CreatedAt.localeCompare(a.CreatedAt));
+    result.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return result;
 }
 
@@ -110,7 +111,7 @@ function groupByMonth(links: Link[]): MonthGroup[] {
     const groups: MonthGroup[] = [];
 
     for (const link of links) {
-        const label = monthLabel(link.CreatedAt);
+        const label = monthLabel(link.createdAt);
         const lastGroup = groups[groups.length - 1];
 
         if (lastGroup && lastGroup.label === label) {
@@ -127,8 +128,8 @@ function getTypes(links: Link[]): string[] {
     const types: string[] = [];
 
     for (const link of links) {
-        if (link.Type && !types.includes(link.Type)) {
-            types.push(link.Type);
+        if (link.type && !types.includes(link.type)) {
+            types.push(link.type);
         }
     }
 
@@ -142,10 +143,10 @@ function getStats(links: Link[]) {
     let readThisWeek = 0;
 
     for (const link of links) {
-        if (link.FinishedAt === null) {
+        if (link.finishedAt === null) {
             unreadCount += 1;
-            unreadMinutes += readingMinutes(link.EstimatedSecs) ?? 0;
-        } else if (new Date(link.FinishedAt).getTime() >= weekAgo) {
+            unreadMinutes += readingMinutes(link.estimatedSecs) ?? 0;
+        } else if (new Date(link.finishedAt).getTime() >= weekAgo) {
             readThisWeek += 1;
         }
     }
@@ -202,7 +203,7 @@ export function Library() {
                 console.log(data);
                 setLinks(data);
             } catch (err) {
-                setError(err instanceof Error ? err.message : String(err));
+                setError(getErrorMessage(err));
             } finally {
                 setLoading(false);
             }
@@ -253,7 +254,7 @@ export function Library() {
                         </h2>
                         <div className="flex flex-col">
                             {group.links.map((link) => (
-                                <LinkRow key={link.ID} link={link} />
+                                <LinkRow key={link.id} link={link} />
                             ))}
                         </div>
                     </section>
