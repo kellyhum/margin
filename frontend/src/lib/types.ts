@@ -10,3 +10,12 @@ export type Link = {
     EstimatedSecs: number;
     CreatedAt: string;
 };
+
+export type EventType = "started" | "skipped" | "finished";
+
+export type ReadEvent = {
+    id: string;
+    linkId: number;
+    type: EventType;
+    deviceCreatedAt: string;
+};

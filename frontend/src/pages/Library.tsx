@@ -5,6 +5,7 @@ import { formatDuration, monthLabel, readingMinutes } from "../lib/format";
 import { LinkRow } from "../components/LinkRow";
 import { Select } from "../components/Select";
 import { Header, pillClass } from "../components/Header";
+import { getErrorMessage } from "../lib/errors";
 
 type Status = "unread" | "read" | "all";
 type Length = "any" | "short" | "medium" | "long";
@@ -202,7 +203,7 @@ export function Library() {
                 console.log(data);
                 setLinks(data);
             } catch (err) {
-                setError(err instanceof Error ? err.message : String(err));
+                setError(getErrorMessage(err));
             } finally {
                 setLoading(false);
             }

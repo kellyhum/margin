@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import type { Link } from "../lib/types";
-import { fetchPick } from "../lib/api";
+import type { EventType, Link } from "../lib/types";
+import { createEvent, fetchPick, sendEvents } from "../lib/api";
 import { readingMinutes, siteOf } from "../lib/format";
 import { Header, pillClass } from "../components/Header";
+import { getErrorMessage } from "../lib/errors";
 
 type MinuteOption = {
     minutes: number;
@@ -31,7 +32,7 @@ function getStatusMsg(
         return "finding something…";
     }
     if (error) {
-        return `couldn't get a pick: ${error}`;
+        return `something went wrong: ${error}`;
     }
     if (pick !== null) {
         return null;
@@ -101,16 +102,37 @@ export function Pick() {
         loadPick(newMinutes, []);
     }
 
-    function handleRead() {
+    // true if the event was sent, false if it failed (the error is shown on the page)
+    async function sendEvent(
+        linkId: number,
+        type: EventType,
+    ): Promise<boolean> {
+        try {
+            await sendEvents([createEvent(linkId, type)]);
+            return true;
+        } catch (err) {
+            setError(getErrorMessage(err));
+            return false;
+        }
+    }
+
+    async function handleRead() {
         if (pick === null) {
             return;
         }
 
         window.open(pick.Url, "_blank", "noreferrer");
+
+        await sendEvent(pick.ID, "started");
     }
 
-    function handleAnother() {
+    async function handleAnother() {
         if (pick === null) {
+            return;
+        }
+
+        const sent = await sendEvent(pick.ID, "skipped");
+        if (!sent) {
             return;
         }
 
@@ -120,8 +142,13 @@ export function Pick() {
         loadPick(minutes, newShownIds);
     }
 
-    function handleDone() {
+    async function handleDone() {
         if (pick === null) {
+            return;
+        }
+
+        const sent = await sendEvent(pick.ID, "finished");
+        if (!sent) {
             return;
         }
 
