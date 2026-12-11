@@ -305,16 +305,20 @@ func pickLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 			Where("0 < word_count AND word_count <= ?", maxWords).
 			Where("type = ?", "article").
 			Order("created_at ASC").
-			First(&recommendation)
-		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-			logger.Error("nothing in the library fits the given timeframe",
-				"error", result.Error)
-			http.Error(w, "nothing in the library fits the given timeframe", http.StatusNotFound)
-			return
-		} else if result.Error != nil {
+			Limit(1).
+			Find(&recommendation)
+		
+		if result.Error != nil {
 			logger.Error("error getting recommendation from database",
 				"error", result.Error)
 			http.Error(w, "error getting recommendation from database", http.StatusInternalServerError)
+			return
+		}
+
+		if result.RowsAffected == 0 {
+			logger.Info("nothing in the library fits the given timeframe",
+				"minutes", minutes)
+			http.Error(w, "nothing in the library fits the given timeframe", http.StatusNotFound)
 			return
 		}
 
