@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import type { EventType, Link } from "../lib/types";
 import { createEvent, fetchPick, sendEvents } from "../lib/api";
+import { getErrorMessage } from "../lib/errors";
 import { readingMinutes, siteOf } from "../lib/format";
 import { Header, pillClass } from "../components/Header";
-import { getErrorMessage } from "../lib/errors";
 
 type MinuteOption = {
     minutes: number;
@@ -78,13 +78,13 @@ export function Pick() {
             const nextPick = await fetchPick(forMinutes, excludeIds);
 
             // the backend doesn't skip excluded ids yet, so treat a repeat as "nothing else fits"
-            if (nextPick !== null && excludeIds.includes(nextPick.ID)) {
+            if (nextPick !== null && excludeIds.includes(nextPick.id)) {
                 setPick(null);
             } else {
                 setPick(nextPick);
             }
         } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
+            setError(getErrorMessage(err));
             setPick(null);
         } finally {
             setLoading(false);
@@ -121,9 +121,9 @@ export function Pick() {
             return;
         }
 
-        window.open(pick.Url, "_blank", "noreferrer");
-
-        await sendEvent(pick.ID, "started");
+        // open first: browsers block new tabs that open after an await
+        window.open(pick.url, "_blank", "noreferrer");
+        await sendEvent(pick.id, "started");
     }
 
     async function handleAnother() {
@@ -131,12 +131,12 @@ export function Pick() {
             return;
         }
 
-        const sent = await sendEvent(pick.ID, "skipped");
+        const sent = await sendEvent(pick.id, "skipped");
         if (!sent) {
             return;
         }
 
-        const newShownIds = [...shownIds, pick.ID];
+        const newShownIds = [...shownIds, pick.id];
         setShownIds(newShownIds);
         setDoneMessage(null);
         loadPick(minutes, newShownIds);
@@ -147,14 +147,14 @@ export function Pick() {
             return;
         }
 
-        const sent = await sendEvent(pick.ID, "finished");
+        const sent = await sendEvent(pick.id, "finished");
         if (!sent) {
             return;
         }
 
-        const newShownIds = [...shownIds, pick.ID];
+        const newShownIds = [...shownIds, pick.id];
         setShownIds(newShownIds);
-        setDoneMessage(`✓ finished "${pick.Title || siteOf(pick.Url)}"`);
+        setDoneMessage(`✓ finished "${pick.title || siteOf(pick.url)}"`);
         loadPick(minutes, newShownIds);
     }
 
@@ -258,29 +258,29 @@ type PickRowProps = {
 };
 
 function PickRow({ link }: PickRowProps) {
-    const minutesToRead = readingMinutes(link.EstimatedSecs);
+    const minutesToRead = readingMinutes(link.estimatedSecs);
 
     return (
         <a
-            href={link.Url}
+            href={link.url}
             target="_blank"
             rel="noreferrer"
             className="group -mx-2 flex flex-col gap-1 rounded-md px-2 py-2 transition-colors hover:bg-accent/7 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
             <span className="flex items-baseline justify-between gap-4">
                 <span className="text-row leading-snug font-medium transition-colors group-hover:text-accent">
-                    {link.Title || siteOf(link.Url)}
+                    {link.title || siteOf(link.url)}
                 </span>
                 <span className="font-mono text-xs whitespace-nowrap">
                     {minutesToRead !== null
                         ? `${minutesToRead} min`
-                        : link.Type}
+                        : link.type}
                 </span>
             </span>
             <span className="flex gap-1.5 font-mono text-xs text-muted">
-                <span>{link.Type}</span>
-                {link.Category && <span>· #{link.Category}</span>}
-                <span>· {siteOf(link.Url)}</span>
+                <span>{link.type}</span>
+                {link.category && <span>· #{link.category}</span>}
+                <span>· {siteOf(link.url)}</span>
             </span>
         </a>
     );

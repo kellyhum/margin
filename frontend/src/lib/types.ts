@@ -1,14 +1,14 @@
 export type Link = {
-    ID: number;
-    Url: string;
-    Title: string;
-    Type: string;
-    WordCount: number;
-    Category?: string; // "learn" | "fun" | "work" | "someday"
-    FinishedAt: string | null;
-    TimeSpentSecs: number;
-    EstimatedSecs: number;
-    CreatedAt: string;
+    id: number;
+    url: string;
+    title: string;
+    type: string;
+    wordCount: number;
+    category: string | null; // "learn" | "fun" | "work" | "someday"
+    finishedAt: string | null;
+    timeSpentSecs: number;
+    estimatedSecs: number;
+    createdAt: string;
 };
 
 export type EventType = "started" | "skipped" | "finished";

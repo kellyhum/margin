@@ -36,16 +36,16 @@ type inputRequest struct {
 }
 
 type Link struct {
-	ID            uint `gorm:"primaryKey"`
-	Url           string
-	Title         string
-	Type          string
-	Category      *string // e.g. "learn", "fun", "tech", etc
-	WordCount     int
-	TimeSpentSecs int
-	EstimatedSecs int        `gorm:"-"`
-	FinishedAt    *time.Time // time or nil
-	CreatedAt     time.Time
+	ID            uint       `gorm:"primaryKey" json:"id"`
+	Url           string     `json:"url"`
+	Title         string     `json:"title"`
+	Type          string     `json:"type"`
+	Category      *string    `json:"category"` // e.g. "learn", "fun", "tech", etc
+	WordCount     int        `json:"wordCount"`
+	TimeSpentSecs int        `json:"timeSpentSecs"`
+	EstimatedSecs int        `gorm:"-" json:"estimatedSecs"`
+	FinishedAt    *time.Time `json:"finishedAt"` // time or nil
+	CreatedAt     time.Time  `json:"createdAt"`
 }
 
 type EventType string
