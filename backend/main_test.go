@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -340,6 +341,47 @@ func TestCalculateTimeSpent(t *testing.T) {
 	}
 }
 
+func TestParseExcludeIds(t *testing.T) {
+	testCases := []struct {
+		name         string
+		excludeParam string
+		want         []int
+		wantErr      bool
+	}{
+		{name: "empty", excludeParam: "", want: []int{}, wantErr: false},
+		{name: "one id", excludeParam: "12", want: []int{12}, wantErr: false},
+		{name: "several ids", excludeParam: "12,15,3", want: []int{12, 15, 3}, wantErr: false},
+		{name: "not a number", excludeParam: "abc", wantErr: true},
+		{name: "one bad id in the list", excludeParam: "12,abc", wantErr: true},
+		{name: "trailing comma", excludeParam: "12,", wantErr: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			excludeIds, err := parseExcludeIDs(testCase.excludeParam)
+
+			if testCase.wantErr {
+				if err == nil {
+					t.Errorf("parseExcludeIds(%q) error = nil, want an error", testCase.excludeParam)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("parseExcludeIds(%q) error = %v, want nil", testCase.excludeParam, err)
+			}
+
+			if len(excludeIds) == 0 && len(testCase.want) == 0 {
+				return
+			}
+
+			if !slices.Equal(excludeIds, testCase.want) {
+				t.Errorf("parseExcludeIds(%q) = %v, want %v", testCase.excludeParam, excludeIds, testCase.want)
+			}
+		})
+	}
+}
+
 // integration tests
 func TestHealthz(t *testing.T) {
 	handler := healthz(newTestLogger())
@@ -468,6 +510,8 @@ func TestPickLinkRejectsBadInput(t *testing.T) {
 		{name: "not a number", path: "/api/pick?minutes=abc"},
 		{name: "zero", path: "/api/pick?minutes=0"},
 		{name: "negative", path: "/api/pick?minutes=-5"},
+		{name: "exclude not a number", path: "/api/pick?minutes=10&exclude=abc"},
+		{name: "exclude with one bad id", path: "/api/pick?minutes=10&exclude=1,abc"},
 	}
 
 	for _, testCase := range testCases {
@@ -688,4 +732,40 @@ func TestSaveEventsOutOfOrder(t *testing.T) {
 	if linkAfterStart.TimeSpentSecs != 600 {
 		t.Errorf("TimeSpentSecs = %d after the start arrives, want 600", linkAfterStart.TimeSpentSecs)
 	}
+}
+
+func TestPickLinkSkipsExcludedLinks(t *testing.T) {
+	db := newTestDB(t)
+
+	twoDaysAgo := time.Now().Add(-48 * time.Hour)
+
+	saveTestLink(t, db, Link{Url: "https://example.com/old", Title: "Old and fits", Type: "article", WordCount: 1000, CreatedAt: twoDaysAgo})
+	saveTestLink(t, db, Link{Url: "https://example.com/new", Title: "New and fits", Type: "article", WordCount: 1000, CreatedAt: time.Now()})
+
+	handler := pickLink(db, newTestLogger())
+	recorder := sendRequest(handler, http.MethodGet, "/api/pick?minutes=10&exclude=1", "")
+
+	checkStatus(t, recorder, http.StatusOK)
+
+	var pickedLink Link
+	err := json.NewDecoder(recorder.Body).Decode(&pickedLink)
+	if err != nil {
+		t.Fatalf("could not decode response: %v", err)
+	}
+
+	if pickedLink.Title != "New and fits" {
+		t.Errorf("picked %q, want %q", pickedLink.Title, "New and fits")
+	}
+}
+
+func TestPickLinkExcludingEverythingFits(t *testing.T) {
+	db := newTestDB(t)
+
+	saveTestLink(t, db, Link{Url: "https://example.com/a", Title: "First", Type: "article", WordCount: 1000})
+	saveTestLink(t, db, Link{Url: "https://example.com/b", Title: "Second", Type: "article", WordCount: 1000})
+
+	handler := pickLink(db, newTestLogger())
+	recorder := sendRequest(handler, http.MethodGet, "/api/pick?minutes=10&exclude=1,2", "")
+
+	checkStatus(t, recorder, http.StatusNotFound)
 }

@@ -76,13 +76,7 @@ export function Pick() {
 
         try {
             const nextPick = await fetchPick(forMinutes, excludeIds);
-
-            // the backend doesn't skip excluded ids yet, so treat a repeat as "nothing else fits"
-            if (nextPick !== null && excludeIds.includes(nextPick.id)) {
-                setPick(null);
-            } else {
-                setPick(nextPick);
-            }
+            setPick(nextPick);
         } catch (err) {
             setError(getErrorMessage(err));
             setPick(null);
