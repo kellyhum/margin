@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import type { EventType, Link } from "../lib/types";
-import { createEvent, fetchPick, sendEvents } from "../lib/api";
+import { createEvent, fetchPick } from "../lib/api";
 import { getErrorMessage } from "../lib/errors";
 import { readingMinutes, siteOf } from "../lib/format";
 import { Header, pillClass } from "../components/Header";
+import { addToOutbox, sendOutboxToServer } from "../lib/outbox";
 
 type MinuteOption = {
     minutes: number;
@@ -103,17 +104,9 @@ export function Pick() {
     }
 
     // true if the event was sent, false if it failed (the error is shown on the page)
-    async function sendEvent(
-        linkId: number,
-        type: EventType,
-    ): Promise<boolean> {
-        try {
-            await sendEvents([createEvent(linkId, type)]);
-            return true;
-        } catch (err) {
-            setError(getErrorMessage(err));
-            return false;
-        }
+    async function sendEvent(linkId: number, type: EventType) {
+        addToOutbox(createEvent(linkId, type));
+        await sendOutboxToServer();
     }
 
     async function handleRead() {
@@ -131,10 +124,7 @@ export function Pick() {
             return;
         }
 
-        const sent = await sendEvent(pick.id, "skipped");
-        if (!sent) {
-            return;
-        }
+        await sendEvent(pick.id, "skipped");
 
         const newShownIds = [...shownIds, pick.id];
         setShownIds(newShownIds);
@@ -147,10 +137,7 @@ export function Pick() {
             return;
         }
 
-        const sent = await sendEvent(pick.id, "finished");
-        if (!sent) {
-            return;
-        }
+        await sendEvent(pick.id, "finished");
 
         const newShownIds = [...shownIds, pick.id];
         setShownIds(newShownIds);
