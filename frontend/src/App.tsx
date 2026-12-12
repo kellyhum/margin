@@ -1,9 +1,9 @@
 import { useEffect } from "react";
 import { Library } from "./pages/Library";
 import { Pick } from "./pages/Pick";
+import { NotFound } from "./pages/NotFound";
 import { sendOutboxToServer } from "./lib/outbox";
 
-// picks the page from the url. swap for a router (e.g. react-router) once there are more pages
 export default function App() {
     const path = window.location.pathname;
 
@@ -31,9 +31,12 @@ export default function App() {
         };
     }, []);
 
+    if (path === "/") {
+        return <Pick />;
+    }
     if (path === "/library") {
         return <Library />;
     }
 
-    return <Pick />;
+    return <NotFound />;
 }
