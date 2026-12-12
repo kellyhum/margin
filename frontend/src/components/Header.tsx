@@ -1,7 +1,7 @@
-type Page = "pick" | "library" | "history" | "settings";
+type Page = "pick" | "library";
 
 type HeaderProps = {
-    current: Page;
+    current?: Page;
 };
 
 // shared look for the nav links and pills
@@ -18,7 +18,6 @@ export function Header({ current }: HeaderProps) {
             <a
                 className="inline-flex items-center gap-2 text-row font-medium"
                 href="/"
-                aria-current={current === "pick" ? "page" : undefined}
             >
                 <span
                     className="size-2.5 rounded-xs bg-accent"
@@ -27,14 +26,11 @@ export function Header({ current }: HeaderProps) {
                 margin
             </a>
             <nav className="flex gap-1 font-mono text-nav" aria-label="Main">
+                <NavLink href="/" isActive={current === "pick"}>
+                    pick
+                </NavLink>
                 <NavLink href="/library" isActive={current === "library"}>
                     library
-                </NavLink>
-                <NavLink href="/history" isActive={current === "history"}>
-                    history
-                </NavLink>
-                <NavLink href="/settings" isActive={current === "settings"}>
-                    settings
                 </NavLink>
             </nav>
         </header>
