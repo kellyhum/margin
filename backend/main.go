@@ -272,8 +272,34 @@ func getLinks(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	}
 }
 
+func parseExcludeIDs(excludeParam string) ([]int, error) {
+	var excludeIds []int
+
+	if excludeParam != "" {
+		numArrStr := strings.Split(excludeParam, ",")
+		for _, val := range numArrStr {
+			num, err := strconv.Atoi(val)
+			if err != nil {
+				return nil, fmt.Errorf("invalid exclude id %q: %w", val, err)
+			}
+
+			excludeIds = append(excludeIds, num)
+		}
+	}
+
+	return excludeIds, nil
+}
+
 func pickLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		excludeIDs, err := parseExcludeIDs(r.URL.Query().Get("exclude"))
+		if err != nil {
+			logger.Error("error converting exclude id to number",
+				"error", err)
+			http.Error(w, "error converting exclude id to number", http.StatusBadRequest)
+			return
+		}
+
 		minutesParam := r.URL.Query().Get("minutes")
 		if minutesParam == "" {
 			logger.Error("missing minutes",
@@ -301,13 +327,18 @@ func pickLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		maxWords := minutes * UserWPM
 		recommendation := Link{}
 
-		result := db.Where("finished_at IS NULL").
+		query := db.Where("finished_at IS NULL").
 			Where("0 < word_count AND word_count <= ?", maxWords).
-			Where("type = ?", "article").
-			Order("created_at ASC").
+			Where("type = ?", "article")
+
+		if len(excludeIDs) > 0 {
+			query = query.Where("id NOT IN ?", excludeIDs)
+		}
+
+		result := query.Order("created_at ASC").
 			Limit(1).
 			Find(&recommendation)
-		
+
 		if result.Error != nil {
 			logger.Error("error getting recommendation from database",
 				"error", result.Error)
