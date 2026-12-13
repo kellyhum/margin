@@ -200,7 +200,6 @@ export function Library() {
         async function load() {
             try {
                 const data = await fetchLinks();
-                console.log(data);
                 setLinks(data);
             } catch (err) {
                 setError(getErrorMessage(err));

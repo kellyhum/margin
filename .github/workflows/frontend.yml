@@ -1,0 +1,28 @@
+name: frontend
+on:
+    pull_request:
+    push:
+        branches:
+            - main
+jobs:
+    frontend:
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: frontend
+        steps:
+            - name: clone repo
+              uses: actions/checkout@v7
+            - name: install pnpm and node
+              uses: pnpm/setup@v3
+              with:
+                  working-directory: frontend
+                  cache: true
+                  runtime: node@26
+                  require-lockfile: true
+            - name: typecheck
+              run: pnpm tsc -b
+            - name: formatting
+              run: pnpm format:check
+            - name: build
+              run: pnpm build
