@@ -1,0 +1,11 @@
+{
+    "name": "margin",
+    "description": "a minimal extension for saving and reading bookmarks with a short timeframe (commute, downtime, etc)",
+    "version": "1.0",
+    "manifest_version": 3,
+    "permissions": ["activeTab", "storage"],
+    "host_permissions": ["http://localhost:8080/*"],
+    "action": {
+        "default_popup": "index.html"
+    }
+}

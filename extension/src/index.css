@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+@theme {
+    --font-sans: "Inter", system-ui, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+    --color-accent: #7a2232;
+    --color-ink: #111111;
+    --color-muted: #707070;
+    --color-line: #ececec;
+
+    --text-title: 1.625rem;
+    --text-row: 0.9375rem;
+    --text-nav: 0.8125rem;
+}
+
+@layer base {
+    body {
+        @apply w-95 bg-white font-sans text-sm text-ink antialiased; /* popups size to their content */
+    }
+}

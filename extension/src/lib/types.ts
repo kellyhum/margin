@@ -1,0 +1,21 @@
+export type Link = {
+    id: number;
+    url: string;
+    title: string;
+    type: string;
+    wordCount: number;
+    category: string | null; // "learn" | "fun" | "work" | "someday"
+    finishedAt: string | null;
+    timeSpentSecs: number;
+    estimatedSecs: number;
+    createdAt: string;
+};
+
+export type EventType = "started" | "skipped" | "finished";
+
+export type ReadEvent = {
+    id: string;
+    linkId: number;
+    type: EventType;
+    deviceCreatedAt: string;
+};
