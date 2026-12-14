@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { Library } from "./pages/Library";
 import { Pick } from "./pages/Pick";
 import { NotFound } from "./pages/NotFound";
-import { sendOutboxToServer } from "./lib/outbox";
+import { sendOutboxToServer } from "@margin/shared/lib/outbox";
 
 export default function App() {
     const path = window.location.pathname;

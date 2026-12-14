@@ -1,0 +1,19 @@
+{
+    "name": "@margin/shared",
+    "private": true,
+    "type": "module",
+    "exports": {
+        "./lib/*": "./src/lib/*.ts",
+        "./components/*": "./src/components/*.tsx",
+        "./hooks/*": "./src/hooks/*.ts"
+    },
+    "peerDependencies": {
+        "react": "^19.0.0"
+    },
+    "devDependencies": {
+        "@types/react": "^19.3.3",
+        "react": "^19.3.1",
+        "typescript": "~6.0.3",
+        "vite": "^8.4.2"
+    }
+}

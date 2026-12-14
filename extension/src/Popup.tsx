@@ -1,42 +1,18 @@
 import { useEffect, useState } from "react";
-import type { EventType, Link } from "./lib/types";
-import { createEvent, fetchPick, saveLink } from "./lib/api";
-import { getErrorMessage } from "./lib/errors";
-import { siteOf } from "./lib/format";
-import { addToOutbox, sendOutboxToServer } from "./lib/outbox";
+import { saveLink } from "@margin/shared/lib/api";
+import { getErrorMessage } from "@margin/shared/lib/errors";
+import { siteOf } from "@margin/shared/lib/format";
+import { sendOutboxToServer } from "@margin/shared/lib/outbox";
+import { usePick } from "@margin/shared/hooks/usePick";
+import { MinutePicker } from "@margin/shared/components/MinutePicker";
+import { PickRow } from "@margin/shared/components/PickRow";
+import { PickActions } from "@margin/shared/components/PickActions";
 import { getCurrentTab, isSaveable, type CurrentTab } from "./lib/tab";
 import { PopupHeader } from "./components/PopupHeader";
-import { MinutePicker } from "./components/MinutePicker";
-import { PickRow } from "./components/PickRow";
-import { PickActions } from "./components/PickActions";
 
 type SaveState = "idle" | "saving" | "saved" | "unreadable" | "error";
 
 const defaultMinutes = 10;
-
-// ---------- helpers ----------
-
-function getPickStatusMsg(
-    loading: boolean,
-    error: string | null,
-    pick: Link | null,
-    minutes: number,
-    shownIds: number[],
-): string | null {
-    if (loading) {
-        return "finding something…";
-    }
-    if (error) {
-        return `something went wrong: ${error}`;
-    }
-    if (pick !== null) {
-        return null;
-    }
-    if (shownIds.length > 0) {
-        return `that's everything that fits in ${minutes} min. try a longer time.`;
-    }
-    return `nothing fits in ${minutes} min. try a longer time.`;
-}
 
 // ---------- popup ----------
 
@@ -44,38 +20,17 @@ export function Popup() {
     const [tab, setTab] = useState<CurrentTab | null>(null);
     const [saveState, setSaveState] = useState<SaveState>("idle");
     const [saveError, setSaveError] = useState<string | null>(null);
-
-    const [minutes, setMinutes] = useState(defaultMinutes);
-    const [pick, setPick] = useState<Link | null>(null);
-    const [shownIds, setShownIds] = useState<number[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
-    const [doneMessage, setDoneMessage] = useState<string | null>(null);
+    const picker = usePick(defaultMinutes);
 
     async function loadTab() {
         const currentTab = await getCurrentTab();
         setTab(currentTab);
     }
 
-    async function loadPick(forMinutes: number, excludeIds: number[]) {
-        setLoading(true);
-        setError(null);
-
-        try {
-            const nextPick = await fetchPick(forMinutes, excludeIds);
-            setPick(nextPick);
-        } catch (err) {
-            setError(getErrorMessage(err));
-            setPick(null);
-        } finally {
-            setLoading(false);
-        }
-    }
-
+    // the popup only runs while it's open, so retry anything waiting each time it opens
     useEffect(() => {
         loadTab();
         sendOutboxToServer();
-        loadPick(defaultMinutes, []);
     }, []);
 
     async function handleSave() {
@@ -95,62 +50,6 @@ export function Popup() {
         }
     }
 
-    async function sendEvent(linkId: number, type: EventType) {
-        addToOutbox(createEvent(linkId, type));
-        await sendOutboxToServer();
-    }
-
-    function handleMinutesChange(newMinutes: number) {
-        setMinutes(newMinutes);
-        setShownIds([]);
-        setDoneMessage(null);
-        loadPick(newMinutes, []);
-    }
-
-    async function handleRead() {
-        if (pick === null) {
-            return;
-        }
-
-        addToOutbox(createEvent(pick.id, "started"));
-        window.open(pick.url, "_blank", "noreferrer");
-        await sendOutboxToServer();
-    }
-
-    async function handleAnother() {
-        if (pick === null) {
-            return;
-        }
-
-        await sendEvent(pick.id, "skipped");
-
-        const newShownIds = [...shownIds, pick.id];
-        setShownIds(newShownIds);
-        setDoneMessage(null);
-        loadPick(minutes, newShownIds);
-    }
-
-    async function handleDone() {
-        if (pick === null) {
-            return;
-        }
-
-        await sendEvent(pick.id, "finished");
-
-        const newShownIds = [...shownIds, pick.id];
-        setShownIds(newShownIds);
-        setDoneMessage(`✓ finished "${pick.title || siteOf(pick.url)}"`);
-        loadPick(minutes, newShownIds);
-    }
-
-    const pickStatusMsg = getPickStatusMsg(
-        loading,
-        error,
-        pick,
-        minutes,
-        shownIds,
-    );
-
     return (
         <div className="flex flex-col gap-6 p-5">
             <PopupHeader />
@@ -165,36 +64,38 @@ export function Popup() {
             <section className="flex flex-col gap-2">
                 <h2 className="text-row font-normal">how long do you have?</h2>
                 <MinutePicker
-                    selected={minutes}
-                    onChange={handleMinutesChange}
+                    selected={picker.minutes}
+                    onChange={picker.changeMinutes}
                 />
             </section>
 
             <section className="flex flex-col gap-2">
                 <h2 className="flex justify-between border-b border-line pb-1.5 font-mono text-xs font-normal text-muted">
                     <span>your pick</span>
-                    <span>under {minutes} min</span>
+                    <span>under {picker.minutes} min</span>
                 </h2>
 
-                {pickStatusMsg && (
+                {picker.statusMsg && (
                     <p className="py-2 font-mono text-xs text-muted">
-                        {pickStatusMsg}
+                        {picker.statusMsg}
                     </p>
                 )}
 
-                {!loading && pick !== null && <PickRow link={pick} />}
+                {!picker.loading && picker.pick !== null && (
+                    <PickRow link={picker.pick} />
+                )}
 
-                {doneMessage && (
+                {picker.doneMessage && (
                     <p className="font-mono text-xs text-accent">
-                        {doneMessage}
+                        {picker.doneMessage}
                     </p>
                 )}
 
-                {!loading && pick !== null && (
+                {!picker.loading && picker.pick !== null && (
                     <PickActions
-                        onRead={handleRead}
-                        onAnother={handleAnother}
-                        onDone={handleDone}
+                        onRead={picker.read}
+                        onAnother={picker.another}
+                        onDone={picker.done}
                     />
                 )}
             </section>

@@ -1,4 +1,4 @@
-import { pillClass } from "./pillClass";
+import { pillClass } from "../lib/pillClass";
 
 type MinuteOption = {
     minutes: number;

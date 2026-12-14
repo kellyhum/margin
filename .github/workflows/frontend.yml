@@ -16,7 +16,7 @@ jobs:
             - name: install pnpm and node
               uses: pnpm/setup@v3
               with:
-                  working-directory: frontend
+                  working-directory: .
                   cache: true
                   runtime: node@26
                   require-lockfile: true

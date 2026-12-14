@@ -1,18 +1,10 @@
 @import "tailwindcss";
 
-@theme {
-    --font-sans: "Inter", system-ui, sans-serif;
-    --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+/* colours, fonts and text sizes shared with the website */
+@import "../../shared/src/theme.css";
 
-    --color-accent: #7a2232;
-    --color-ink: #111111;
-    --color-muted: #707070;
-    --color-line: #ececec;
-
-    --text-title: 1.625rem;
-    --text-row: 0.9375rem;
-    --text-nav: 0.8125rem;
-}
+/* Tailwind only makes classes it finds, so point it at the shared components too */
+@source "../../shared/src";
 
 @layer base {
     body {

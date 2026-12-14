@@ -9,6 +9,7 @@ export default defineConfig({
         babel({ presets: [reactCompilerPreset()] }),
         tailwindcss(),
     ],
+    resolve: { dedupe: ["react", "react-dom"] },
     server: {
         proxy: {
             "/api": "http://localhost:8080",

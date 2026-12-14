@@ -1,16 +1,11 @@
+import { pillClass } from "@margin/shared/lib/pillClass";
+
+// add "history" and "settings" back once those pages exist
 type Page = "pick" | "library";
 
 type HeaderProps = {
-    current?: Page;
+    current?: Page; // leave out on pages that aren't in the nav (e.g. not found)
 };
-
-// shared look for the nav links and pills
-export function pillClass(isActive: boolean): string {
-    if (isActive) {
-        return "cursor-pointer rounded-md bg-accent/12 px-2.5 py-0.5 text-accent";
-    }
-    return "cursor-pointer rounded-md px-2.5 py-0.5 text-muted hover:text-ink";
-}
 
 export function Header({ current }: HeaderProps) {
     return (

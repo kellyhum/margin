@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import type { Link } from "../lib/types";
-import { fetchLinks } from "../lib/api";
-import { getErrorMessage } from "../lib/errors";
-import { formatDuration, monthLabel, readingMinutes } from "../lib/format";
+import type { Link } from "@margin/shared/lib/types";
+import { fetchLinks } from "@margin/shared/lib/api";
+import { getErrorMessage } from "@margin/shared/lib/errors";
+import {
+    formatDuration,
+    monthLabel,
+    readingMinutes,
+} from "@margin/shared/lib/format";
 import { LinkRow } from "../components/LinkRow";
 import { Select } from "../components/Select";
-import { Header, pillClass } from "../components/Header";
+import { Header } from "../components/Header";
+import { pillClass } from "@margin/shared/lib/pillClass";
 
 type Status = "unread" | "read" | "all";
 type Length = "any" | "short" | "medium" | "long";
