@@ -12,6 +12,7 @@ function readOutbox(): ReadEvent[] {
 
         return JSON.parse(text);
     } catch (err) {
+        // corrupt json, or localStorage is blocked
         console.warn("could not read outbox", err);
         return [];
     }
@@ -45,7 +46,7 @@ export async function sendOutboxToServer(): Promise<void> {
 
         await sendEvents(events);
 
-        // in case new events were added (u click done while its still sending)
+        // re-read in case new events were added while sending
         const newEvents = readOutbox();
         const notSentEvents: ReadEvent[] = [];
         for (const event of newEvents) {
@@ -56,6 +57,7 @@ export async function sendOutboxToServer(): Promise<void> {
 
         replaceOutbox(notSentEvents);
     } catch (err) {
+        // leave everything in the outbox for the next try
         console.warn("could not send outbox", err);
     }
 }

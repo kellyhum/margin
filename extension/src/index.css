@@ -1,0 +1,13 @@
+@import "tailwindcss";
+
+/* colours, fonts and text sizes shared with the website */
+@import "../../shared/src/theme.css";
+
+/* Tailwind only makes classes it finds, so point it at the shared components too */
+@source "../../shared/src";
+
+@layer base {
+    body {
+        @apply w-95 bg-white font-sans text-sm text-ink antialiased; /* popups size to their content */
+    }
+}

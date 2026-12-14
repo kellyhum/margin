@@ -1,0 +1,16 @@
+/* design tokens shared by the website and the extension.
+   they become Tailwind classes like bg-accent, text-muted, border-line, font-mono */
+@theme {
+    --font-sans: "Inter", system-ui, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+    --color-accent: #7a2232; /* burgundy. forest green alternative: #2f5d3a */
+    --color-ink: #111111;
+    --color-muted: #707070;
+    --color-line: #ececec;
+
+    /* a few text sizes the default scale doesn't have: text-title, text-row, text-nav */
+    --text-title: 1.625rem;
+    --text-row: 0.9375rem;
+    --text-nav: 0.8125rem;
+}

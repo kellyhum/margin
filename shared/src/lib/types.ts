@@ -13,6 +13,7 @@ export type Link = {
 
 export type EventType = "started" | "skipped" | "finished";
 
+// keys match the json tags on eventRequest in the backend
 export type ReadEvent = {
     id: string;
     linkId: number;

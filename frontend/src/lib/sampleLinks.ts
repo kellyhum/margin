@@ -1,4 +1,4 @@
-import type { Link } from "./types";
+import type { Link } from "@margin/shared/lib/types";
 
 // for before the get links endpt is available
 export const sampleLinks: Link[] = [

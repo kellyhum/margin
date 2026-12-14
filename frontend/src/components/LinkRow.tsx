@@ -1,5 +1,5 @@
-import type { Link } from "../lib/types";
-import { readingMinutes, shortDate, siteOf } from "../lib/format";
+import type { Link } from "@margin/shared/lib/types";
+import { readingMinutes, shortDate, siteOf } from "@margin/shared/lib/format";
 
 type LinkRowProps = {
     link: Link;
