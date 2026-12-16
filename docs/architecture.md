@@ -60,6 +60,15 @@ in summary, the core issue is that: saving a link doesn't mean i'll actually go 
             - when ur back online the table pushes -> server
         - multidevice still works bc its still one source of truth (server)
 
+- database setup
+    - started with sqlite bc single file on disk/its a local app -> no config is needed
+    - want to migrate to postgres b/c of the client/server db -> already handles concurrent writes from multiple connections, read/write, db specific authentication/security, etc
+        - also more data type enforcement (e.g. sqlite lets u put an int into a string col)
+    - for the local environment could keep sqlite and have postgres for prod -> only issue is that could have mismatches in postgres specific features
+    - or could use postgres with docker locally + postgres supabase for prod -> would just have to docker compose to run the db setup locally
+    - or could just use two databases in supabase for local + prod -> wouldn't be able to connect without wifi + accidental deletions could wipe actual data if sharing the same table (it shouldn't tho)
+    - chose 2 bc consistency across local/prod + can run without wifi
+
 ### proposed tech stack
 
 - react/ts (frontend)

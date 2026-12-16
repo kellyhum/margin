@@ -1,2 +1,2 @@
-backend/data/*
+backend/.env
 node_modules/

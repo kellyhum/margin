@@ -7,34 +7,39 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"gorm.io/driver/sqlite"
+	"github.com/joho/godotenv"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
 
 // helpers
-func newTestDB(t *testing.T) *gorm.DB {
+var testDB *gorm.DB
+
+func openTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	config := &gorm.Config{
 		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
 	}
 
-	db, err := gorm.Open(sqlite.Open("file::memory:"), config)
+	godotenv.Load()
+
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Fatalf("TEST_DATABASE_URL not set")
+	}
+
+	db, err := gorm.Open(postgres.Open(dsn), config)
 	if err != nil {
 		t.Fatalf("could not open test db: %v", err)
 	}
-
-	sqlDB, err := db.DB()
-	if err != nil {
-		t.Fatalf("could not get sql db: %v", err)
-	}
-	sqlDB.SetMaxOpenConns(1)
 
 	err = db.AutoMigrate(&Link{}, &ReadEvent{})
 	if err != nil {
@@ -42,6 +47,21 @@ func newTestDB(t *testing.T) *gorm.DB {
 	}
 
 	return db
+}
+
+func newTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+
+	if testDB == nil {
+		testDB = openTestDB(t)
+	}
+
+	result := testDB.Exec("TRUNCATE links, read_events RESTART IDENTITY")
+	if result.Error != nil {
+		t.Fatalf("could not empty test db: %v", result.Error)
+	}
+
+	return testDB
 }
 
 func newTestLogger() *slog.Logger {

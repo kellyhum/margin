@@ -11,9 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"gorm.io/driver/sqlite"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
+	"github.com/joho/godotenv"
 
 	"bytes"
 	"errors"
@@ -526,13 +528,29 @@ func saveEvents(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 }
 
 func main() {
-	dbPath := os.Getenv("DB_PATH")
-	if dbPath == "" {
-		dbPath = "data/dev.db"
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+
+	err := godotenv.Load()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			logger.Info("failed to load .env, using env vars",
+				"error", err)
+		} else {
+			logger.Error(".env could not be read",
+				"error", err)
+			os.Exit(1)
+		}
 	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		logger.Error("DATABASE_URL not set")
+		os.Exit(1)
+	}
+
+	db, err := gorm.Open(postgres.New(postgres.Config{
+		DSN: dsn,
+	}), &gorm.Config{})
 	if err != nil {
 		logger.Error("db failed to connect",
 			"error", err)
