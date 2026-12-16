@@ -17,7 +17,11 @@ a bookmarks reading queue that picks what fits your free time
 
 in terminal 1
 
+- `docker compose up -d`
+- `docker compose ps` (optional, list the ports so that you can confirm it's running )
 - `go run .`
+- when done:
+    - `docker compose down`
 
 in terminal 2
 
@@ -27,10 +31,3 @@ in terminal 2
 - `curl -i http://localhost:8080/api/links`
 - `curl -i "http://localhost:8080/api/pick?minutes=<minutes>"`
 - `curl -i -X POST http://localhost:8080/api/events -H "Content-Type: application/json" -d '[{"id": "<event id>", "linkId": <link id>, "type": "<started|finished|skipped>", "deviceCreatedAt": "<time>"}]'`
-
-### viewing db logs
-
-- `sqlite3 <path to db>`
-- `.mode table` -> format as a table
-- `SELECT * FROM links;` -> can add `LIMIT <X>` too
-- `.exit`
