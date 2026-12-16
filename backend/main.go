@@ -39,7 +39,7 @@ type inputRequest struct {
 
 type Link struct {
 	ID            uint       `gorm:"primaryKey" json:"id"`
-	Url           string     `json:"url"`
+	Url           string     `gorm:"uniqueIndex" json:"url"`
 	Title         string     `json:"title"`
 	Type          string     `json:"type"`
 	Category      *string    `json:"category"` // e.g. "learn", "fun", "tech", etc
@@ -111,7 +111,7 @@ func getLinkType(inputURL *url.URL) string {
 	strippedHostname := strings.TrimPrefix(inputURL.Hostname(), "www.")
 
 	switch strippedHostname {
-	case "youtube.com", "youtu.be":
+	case "youtube.com":
 		return "video"
 
 	case "x.com":
@@ -161,6 +161,79 @@ func getYoutubeTitle(parsedURL *url.URL) (string, error) {
 	return ytEmbed.Title, nil
 }
 
+var trackingParams = map[string]bool{
+	"fbclid": true,
+	"gclid":  true,
+	"ref":    true,
+	"si":     true, // youtube share tracking
+}
+
+func normalizeYoutubeLink(parsedURL *url.URL) {
+	// output format: youtube.com/watch?v=ID
+
+	switch parsedURL.Host {
+	case "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be":
+	default:
+		return
+	}
+
+	query := parsedURL.Query()
+
+	if parsedURL.Host == "youtu.be" {
+		id := strings.TrimPrefix(parsedURL.Path, "/")
+		if id == "" {
+			return
+		}
+
+		query.Set("v", id)
+		parsedURL.Path = "/watch"
+	}
+
+	query.Del("t")
+
+	parsedURL.RawQuery = query.Encode()
+	parsedURL.Host = "youtube.com"
+}
+
+func normalizeLink(urlStr string) (*url.URL, error) {
+	s := strings.TrimSpace(urlStr)
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+
+	parsedURL, err := url.Parse(s)
+	if err != nil {
+		return nil, fmt.Errorf("invalid url: %w", err)
+	}
+	if parsedURL.Host == "" {
+		return nil, errors.New("no host for url")
+	}
+	if !strings.Contains(parsedURL.Hostname(), ".") {
+		return nil, errors.New("host has no dot") // blocks https://hello
+	}
+	if parsedURL.Scheme != "https" {
+		return nil, errors.New("url must use https")
+	}
+
+	parsedURL.Path = strings.TrimSuffix(parsedURL.Path, "/")
+	parsedURL.Host = strings.ToLower(parsedURL.Host)
+
+	normalizeYoutubeLink(parsedURL)
+
+	parsedURL.Fragment = ""
+	parsedURL.RawFragment = ""
+
+	query := parsedURL.Query()
+	for key := range query {
+		if strings.HasPrefix(key, "utm_") || trackingParams[key] {
+			query.Del(key)
+		}
+	}
+	parsedURL.RawQuery = query.Encode() // autosort by key
+
+	return parsedURL, nil
+}
+
 func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req inputRequest
@@ -175,17 +248,11 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 			return
 		}
 
-		parsedURL, err := url.Parse(req.URL)
-		if err != nil || parsedURL.Host == "" {
-			logger.Error("invalid url",
+		parsedURL, err := normalizeLink(req.URL)
+		if err != nil {
+			logger.Error("error normalizing link",
 				"error", err)
-			http.Error(w, "invalid url", http.StatusBadRequest)
-			return
-		}
-		if parsedURL.Scheme != "http" && parsedURL.Scheme != "https" {
-			logger.Error("not http or https",
-				"scheme", parsedURL.Scheme)
-			http.Error(w, "not http or https", http.StatusBadRequest)
+			http.Error(w, "error normalizing link", http.StatusBadRequest)
 			return
 		}
 
@@ -235,6 +302,12 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		}
 
 		result := db.Create(&link)
+		if errors.Is(result.Error, gorm.ErrDuplicatedKey) {
+			logger.Info("link already saved",
+				"url", link.Url)
+			http.Error(w, "link already saved", http.StatusConflict)
+			return
+		}
 		if result.Error != nil {
 			logger.Error("could not save url",
 				"error", result.Error)
@@ -550,7 +623,9 @@ func main() {
 
 	db, err := gorm.Open(postgres.New(postgres.Config{
 		DSN: dsn,
-	}), &gorm.Config{})
+	}), &gorm.Config{
+		TranslateError: true, // postgers err -> gormerr
+	})
 	if err != nil {
 		logger.Error("db failed to connect",
 			"error", err)
