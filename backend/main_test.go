@@ -26,7 +26,8 @@ func openTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 
 	config := &gorm.Config{
-		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+		Logger:         gormlogger.Default.LogMode(gormlogger.Silent),
+		TranslateError: true,
 	}
 
 	godotenv.Load()
@@ -159,7 +160,6 @@ func TestGetLinkType(t *testing.T) {
 	}{
 		{name: "youtube", inputURL: "https://youtube.com/watch?v=abc", want: "video"},
 		{name: "youtube with www", inputURL: "https://www.youtube.com/watch?v=abc", want: "video"},
-		{name: "youtube short link", inputURL: "https://youtu.be/abc", want: "video"},
 		{name: "x post", inputURL: "https://x.com/someone/status/1", want: "x post"},
 		{name: "x post with www", inputURL: "https://www.x.com/someone/status/1", want: "x post"},
 		{name: "blog post", inputURL: "https://go.dev/blog/go1.22", want: "article"},
@@ -176,6 +176,69 @@ func TestGetLinkType(t *testing.T) {
 			linkType := getLinkType(parsedURL)
 			if linkType != testCase.want {
 				t.Errorf("getLinkType(%q) = %q, want %q", testCase.inputURL, linkType, testCase.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeLink(t *testing.T) {
+	testCases := []struct {
+		name     string
+		inputURL string
+		want     string
+		wantErr  bool
+	}{
+		// validation
+		{name: "empty", inputURL: "", wantErr: true},
+		{name: "http is rejected", inputURL: "http://example.com/a", wantErr: true},
+		{name: "ftp is rejected", inputURL: "ftp://example.com/file", wantErr: true},
+		{name: "word with no dot is rejected", inputURL: "hello", wantErr: true},
+		{name: "host with no dot is rejected", inputURL: "https://localhost/a", wantErr: true},
+
+		// cleanup
+		{name: "already clean", inputURL: "https://example.com/a", want: "https://example.com/a"},
+		{name: "trims spaces", inputURL: "  https://example.com/a  ", want: "https://example.com/a"},
+		{name: "adds https when missing", inputURL: "example.com/a", want: "https://example.com/a"},
+		{name: "lowercases host but not path", inputURL: "https://EXAMPLE.com/Some-Page", want: "https://example.com/Some-Page"},
+		{name: "keeps www", inputURL: "https://www.example.com/a", want: "https://www.example.com/a"},
+		{name: "trims trailing slash", inputURL: "https://example.com/a/", want: "https://example.com/a"},
+		{name: "trims root slash", inputURL: "https://example.com/", want: "https://example.com"},
+		{name: "drops fragment", inputURL: "https://example.com/a#section-2", want: "https://example.com/a"},
+
+		// query params
+		{name: "drops utm params", inputURL: "https://example.com/a?utm_source=x&utm_medium=y", want: "https://example.com/a"},
+		{name: "drops tracking params", inputURL: "https://example.com/a?fbclid=1&gclid=2&ref=3&si=4", want: "https://example.com/a"},
+		{name: "keeps real params", inputURL: "https://example.com/a?id=5&utm_source=x", want: "https://example.com/a?id=5"},
+		{name: "sorts params", inputURL: "https://example.com/a?b=2&a=1", want: "https://example.com/a?a=1&b=2"},
+		{name: "keeps t on other sites", inputURL: "https://example.com/a?t=5", want: "https://example.com/a?t=5"},
+
+		// youtube
+		{name: "youtube already clean", inputURL: "https://youtube.com/watch?v=abc", want: "https://youtube.com/watch?v=abc"},
+		{name: "youtube with www", inputURL: "https://www.youtube.com/watch?v=abc", want: "https://youtube.com/watch?v=abc"},
+		{name: "mobile youtube", inputURL: "https://m.youtube.com/watch?v=abc", want: "https://youtube.com/watch?v=abc"},
+		{name: "youtube short link", inputURL: "https://youtu.be/abc", want: "https://youtube.com/watch?v=abc"},
+		{name: "youtube short link with share params", inputURL: "https://youtu.be/abc?si=xyz&t=30", want: "https://youtube.com/watch?v=abc"},
+		{name: "youtube drops timestamp", inputURL: "https://www.youtube.com/watch?v=abc&t=45s", want: "https://youtube.com/watch?v=abc"},
+		{name: "youtube short link with no id", inputURL: "https://youtu.be/", want: "https://youtu.be"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			normalizedURL, err := normalizeLink(testCase.inputURL)
+
+			if testCase.wantErr {
+				if err == nil {
+					t.Errorf("normalizeLink(%q) = %q, want an error", testCase.inputURL, normalizedURL)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("normalizeLink(%q) error = %v, want nil", testCase.inputURL, err)
+			}
+
+			if normalizedURL.String() != testCase.want {
+				t.Errorf("normalizeLink(%q) = %q, want %q", testCase.inputURL, normalizedURL.String(), testCase.want)
 			}
 		})
 	}
@@ -451,6 +514,64 @@ func TestSaveLinkRejectsBadInput(t *testing.T) {
 				t.Errorf("saved %d links, want 0", count)
 			}
 		})
+	}
+}
+
+// serves a fake article over https, so saveLink can fetch it without the real internet
+func newTestArticleServer(t *testing.T) *httptest.Server {
+	t.Helper()
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<html><head><title>A test article</title></head><body><article>
+			<h1>A test article</h1>
+			<p>This is a test article with enough words in it for readability to treat it as the main content of the page.</p>
+			<p>It has a second paragraph too, so it looks more like a real article than a single line of text would.</p>
+		</article></body></html>`))
+	}))
+
+	// readability uses the default transport, so point it at the test server's (it trusts the test cert)
+	originalTransport := http.DefaultTransport
+	http.DefaultTransport = server.Client().Transport
+
+	t.Cleanup(func() {
+		http.DefaultTransport = originalTransport
+		server.Close()
+	})
+
+	return server
+}
+
+func TestSaveLinkRejectsDuplicates(t *testing.T) {
+	db := newTestDB(t)
+	server := newTestArticleServer(t)
+	handler := saveLink(db, newTestLogger())
+
+	articleURL := server.URL + "/article"
+
+	firstRecorder := sendRequest(handler, http.MethodPost, "/api/links", `{"url": "`+articleURL+`"}`)
+	checkStatus(t, firstRecorder, http.StatusCreated)
+
+	testCases := []struct {
+		name     string
+		inputURL string
+	}{
+		{name: "exact same link", inputURL: articleURL},
+		{name: "same link with tracking params", inputURL: articleURL + "?utm_source=newsletter&fbclid=abc"},
+		{name: "same link with trailing slash and fragment", inputURL: articleURL + "/#comments"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			recorder := sendRequest(handler, http.MethodPost, "/api/links", `{"url": "`+testCase.inputURL+`"}`)
+
+			checkStatus(t, recorder, http.StatusConflict)
+		})
+	}
+
+	count := countLinks(t, db)
+	if count != 1 {
+		t.Errorf("saved %d links, want 1", count)
 	}
 }
 
