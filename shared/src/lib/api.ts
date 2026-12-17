@@ -4,7 +4,12 @@ import type { EventType, Link, ReadEvent } from "./types";
 // the extension has no proxy, so it sets the server's full address in .env.local
 const apiUrl = import.meta.env.VITE_API_URL ?? "";
 
-export type SaveResult = "saved" | "unreadable";
+export type SaveResult = "saved" | "unreadable" | "duplicate";
+
+type LookupResponse = {
+    exists: boolean;
+    link: Link | null;
+};
 
 export async function fetchLinks(): Promise<Link[]> {
     const res = await fetch(`${apiUrl}/api/links`);
@@ -22,6 +27,11 @@ export async function saveLink(url: string): Promise<SaveResult> {
         body: JSON.stringify({ url: url }),
     });
 
+    // 409 = already in the library
+    if (res.status === 409) {
+        return "duplicate";
+    }
+
     // 502 = the server couldn't read the page
     if (res.status === 502) {
         return "unreadable";
@@ -31,6 +41,23 @@ export async function saveLink(url: string): Promise<SaveResult> {
     }
 
     return "saved";
+}
+
+export async function lookupLink(url: string): Promise<Link | null> {
+    const query = new URLSearchParams();
+    query.set("url", url);
+
+    const res = await fetch(`${apiUrl}/api/links/lookup?${query.toString()}`);
+    if (!res.ok) {
+        throw new Error(`GET /api/links/lookup failed with ${res.status}`);
+    }
+
+    const body: LookupResponse = await res.json();
+    if (!body.exists) {
+        return null;
+    }
+
+    return body.link;
 }
 
 // null = nothing fits (404)

@@ -25,6 +25,17 @@
                 "mac": "MacCtrl+Shift+F"
             },
             "description": "Open Margin"
+        },
+        "save-page": {
+            "suggested_key": {
+                "default": "Ctrl+Shift+S",
+                "mac": "MacCtrl+Shift+S"
+            },
+            "description": "Save the current page"
         }
+    },
+    "background": {
+        "service_worker": "background.js",
+        "type": "module"
     }
 }
