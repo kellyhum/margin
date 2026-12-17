@@ -213,12 +213,12 @@ func TestNormalizeLink(t *testing.T) {
 		{name: "keeps t on other sites", inputURL: "https://example.com/a?t=5", want: "https://example.com/a?t=5"},
 
 		// youtube
-		{name: "youtube already clean", inputURL: "https://youtube.com/watch?v=abc", want: "https://youtube.com/watch?v=abc"},
-		{name: "youtube with www", inputURL: "https://www.youtube.com/watch?v=abc", want: "https://youtube.com/watch?v=abc"},
-		{name: "mobile youtube", inputURL: "https://m.youtube.com/watch?v=abc", want: "https://youtube.com/watch?v=abc"},
-		{name: "youtube short link", inputURL: "https://youtu.be/abc", want: "https://youtube.com/watch?v=abc"},
-		{name: "youtube short link with share params", inputURL: "https://youtu.be/abc?si=xyz&t=30", want: "https://youtube.com/watch?v=abc"},
-		{name: "youtube drops timestamp", inputURL: "https://www.youtube.com/watch?v=abc&t=45s", want: "https://youtube.com/watch?v=abc"},
+		{name: "youtube without www", inputURL: "https://youtube.com/watch?v=abc", want: "https://www.youtube.com/watch?v=abc"},
+		{name: "youtube already clean", inputURL: "https://www.youtube.com/watch?v=abc", want: "https://www.youtube.com/watch?v=abc"},
+		{name: "mobile youtube", inputURL: "https://m.youtube.com/watch?v=abc", want: "https://www.youtube.com/watch?v=abc"},
+		{name: "youtube short link", inputURL: "https://youtu.be/abc", want: "https://www.youtube.com/watch?v=abc"},
+		{name: "youtube short link with share params", inputURL: "https://youtu.be/abc?si=xyz&t=30", want: "https://www.youtube.com/watch?v=abc"},
+		{name: "youtube drops timestamp", inputURL: "https://www.youtube.com/watch?v=abc&t=45s", want: "https://www.youtube.com/watch?v=abc"},
 		{name: "youtube short link with no id", inputURL: "https://youtu.be/", want: "https://youtu.be"},
 	}
 
@@ -909,4 +909,162 @@ func TestPickLinkExcludingEverythingFits(t *testing.T) {
 	recorder := sendRequest(handler, http.MethodGet, "/api/pick?minutes=10&exclude=1,2", "")
 
 	checkStatus(t, recorder, http.StatusNotFound)
+}
+
+func sendLookupRequest(t *testing.T, db *gorm.DB, inputURL string) lookupResponse {
+	t.Helper()
+
+	handler := lookupLink(db, newTestLogger())
+	recorder := sendRequest(handler, http.MethodGet, "/api/links/lookup?url="+url.QueryEscape(inputURL), "")
+
+	checkStatus(t, recorder, http.StatusOK)
+
+	contentType := recorder.Header().Get("Content-Type")
+	if contentType != "application/json" {
+		t.Errorf("Content-Type = %q, want %q", contentType, "application/json")
+	}
+
+	var response lookupResponse
+	err := json.NewDecoder(recorder.Body).Decode(&response)
+	if err != nil {
+		t.Fatalf("could not decode response: %v", err)
+	}
+
+	return response
+}
+
+func TestLookupLinkRejectsBadInput(t *testing.T) {
+	testCases := []struct {
+		name string
+		path string
+	}{
+		{name: "no url", path: "/api/links/lookup"},
+		{name: "empty url", path: "/api/links/lookup?url="},
+		{name: "no scheme or host", path: "/api/links/lookup?url=hello"},
+		{name: "http instead of https", path: "/api/links/lookup?url=" + url.QueryEscape("http://example.com/a")},
+		{name: "ftp link", path: "/api/links/lookup?url=" + url.QueryEscape("ftp://example.com/file")},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			handler := lookupLink(newTestDB(t), newTestLogger())
+
+			recorder := sendRequest(handler, http.MethodGet, testCase.path, "")
+
+			checkStatus(t, recorder, http.StatusBadRequest)
+		})
+	}
+}
+
+func TestLookupLinkNotSaved(t *testing.T) {
+	db := newTestDB(t)
+	saveTestLink(t, db, Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000})
+
+	response := sendLookupRequest(t, db, "https://example.com/b")
+
+	if response.Exists {
+		t.Errorf("Exists = true, want false")
+	}
+	if response.Link != nil {
+		t.Errorf("Link = %+v, want nil", *response.Link)
+	}
+}
+
+func TestLookupLinkEmptyDB(t *testing.T) {
+	db := newTestDB(t)
+
+	handler := lookupLink(db, newTestLogger())
+	recorder := sendRequest(handler, http.MethodGet, "/api/links/lookup?url="+url.QueryEscape("https://example.com/a"), "")
+
+	checkStatus(t, recorder, http.StatusOK)
+
+	body := strings.TrimSpace(recorder.Body.String())
+	want := `{"exists":false,"link":null}`
+	if body != want {
+		t.Errorf("body = %q, want %q", body, want)
+	}
+}
+
+func TestLookupLinkFindsSavedLink(t *testing.T) {
+	testCases := []struct {
+		name      string
+		savedLink Link
+		inputURL  string
+		wantSecs  int
+	}{
+		{
+			name:      "exact same link",
+			savedLink: Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000},
+			inputURL:  "https://example.com/a",
+			wantSecs:  300,
+		},
+		{
+			name:      "same link with tracking params",
+			savedLink: Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000},
+			inputURL:  "https://example.com/a?utm_source=newsletter&fbclid=abc",
+			wantSecs:  300,
+		},
+		{
+			name:      "same link with trailing slash, fragment and uppercase host",
+			savedLink: Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000},
+			inputURL:  "https://EXAMPLE.com/a/#comments",
+			wantSecs:  300,
+		},
+		{
+			name:      "same link with no scheme",
+			savedLink: Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000},
+			inputURL:  "example.com/a",
+			wantSecs:  300,
+		},
+		{
+			name:      "youtube short link",
+			savedLink: Link{Url: "https://www.youtube.com/watch?v=abc", Title: "A video", Type: "video", WordCount: 0},
+			inputURL:  "https://youtu.be/abc?si=xyz&t=30",
+			wantSecs:  0,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			db := newTestDB(t)
+			saveTestLink(t, db, testCase.savedLink)
+
+			response := sendLookupRequest(t, db, testCase.inputURL)
+
+			if !response.Exists {
+				t.Errorf("Exists = false, want true")
+			}
+			if response.Link == nil {
+				t.Fatalf("Link = nil, want %q", testCase.savedLink.Title)
+			}
+			if response.Link.Title != testCase.savedLink.Title {
+				t.Errorf("Link.Title = %q, want %q", response.Link.Title, testCase.savedLink.Title)
+			}
+			if response.Link.Url != testCase.savedLink.Url {
+				t.Errorf("Link.Url = %q, want %q", response.Link.Url, testCase.savedLink.Url)
+			}
+			if response.Link.EstimatedSecs != testCase.wantSecs {
+				t.Errorf("Link.EstimatedSecs = %d, want %d", response.Link.EstimatedSecs, testCase.wantSecs)
+			}
+		})
+	}
+}
+
+func TestLookupLinkReturnsReadProgress(t *testing.T) {
+	db := newTestDB(t)
+
+	finishedAt := time.Date(2026, 12, 7, 9, 10, 0, 0, time.UTC)
+	saveTestLink(t, db, Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000, FinishedAt: &finishedAt, TimeSpentSecs: 600})
+
+	response := sendLookupRequest(t, db, "https://example.com/a")
+
+	if response.Link == nil {
+		t.Fatalf("Link = nil, want a link")
+	}
+	if response.Link.FinishedAt == nil || !response.Link.FinishedAt.Equal(finishedAt) {
+		t.Errorf("Link.FinishedAt = %v, want %v", response.Link.FinishedAt, finishedAt)
+	}
+	if response.Link.TimeSpentSecs != 600 {
+		t.Errorf("Link.TimeSpentSecs = %d, want 600", response.Link.TimeSpentSecs)
+	}
 }

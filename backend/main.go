@@ -73,6 +73,11 @@ type eventRequest struct {
 	DeviceCreatedAt time.Time `json:"deviceCreatedAt"`
 }
 
+type lookupResponse struct {
+	Exists bool  `json:"exists"`
+	Link   *Link `json:"link"`
+}
+
 func healthz(logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -169,7 +174,7 @@ var trackingParams = map[string]bool{
 }
 
 func normalizeYoutubeLink(parsedURL *url.URL) {
-	// output format: youtube.com/watch?v=ID
+	// output format: www.youtube.com/watch?v=ID
 
 	switch parsedURL.Host {
 	case "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be":
@@ -192,7 +197,7 @@ func normalizeYoutubeLink(parsedURL *url.URL) {
 	query.Del("t")
 
 	parsedURL.RawQuery = query.Encode()
-	parsedURL.Host = "youtube.com"
+	parsedURL.Host = "www.youtube.com"
 }
 
 func normalizeLink(urlStr string) (*url.URL, error) {
@@ -513,6 +518,51 @@ func validateEvent(event eventRequest) error {
 	return nil
 }
 
+func lookupLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		urlParam := r.URL.Query().Get("url")
+		if urlParam == "" {
+			logger.Error("missing url")
+			http.Error(w, "missing url", http.StatusBadRequest)
+			return
+		}
+
+		parsedURL, err := normalizeLink(urlParam)
+		if err != nil {
+			logger.Error("error normalizing link",
+				"error", err)
+			http.Error(w, "error normalizing link", http.StatusBadRequest)
+			return
+		}
+
+		var link Link
+		result := db.Where("url = ?", parsedURL.String()).
+			Limit(1).
+			Find(&link)
+		if result.Error != nil {
+			logger.Error("could not look up link",
+				"error", result.Error)
+			http.Error(w, "could not look up link", http.StatusInternalServerError)
+			return
+		}
+
+		response := lookupResponse{
+			Exists: false,
+			Link:   nil,
+		}
+
+		if result.RowsAffected > 0 {
+			link.EstimatedSecs = calculateReadingTimeSecs(link.WordCount, UserWPM)
+			response.Exists = true
+			response.Link = &link
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(response)
+	}
+}
+
 func saveEvents(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
@@ -636,6 +686,7 @@ func main() {
 	http.HandleFunc("GET /api/readyz", readyz(db, logger))
 	http.HandleFunc("POST /api/links", saveLink(db, logger))
 	http.HandleFunc("GET /api/links", getLinks(db, logger))
+	http.HandleFunc("GET /api/links/lookup", lookupLink(db, logger))
 	http.HandleFunc("GET /api/pick", pickLink(db, logger)) // takes the ?minutes=X param
 	http.HandleFunc("POST /api/events", saveEvents(db, logger))
 
