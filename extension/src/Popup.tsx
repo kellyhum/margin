@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { saveLink } from "@margin/shared/lib/api";
 import { getErrorMessage } from "@margin/shared/lib/errors";
 import { siteOf } from "@margin/shared/lib/format";
 import { sendOutboxToServer } from "@margin/shared/lib/outbox";
@@ -9,8 +8,16 @@ import { PickRow } from "@margin/shared/components/PickRow";
 import { PickActions } from "@margin/shared/components/PickActions";
 import { getCurrentTab, isSaveable, type CurrentTab } from "./lib/tab";
 import { PopupHeader } from "./components/PopupHeader";
+import { lookupLink, saveLink } from "@margin/shared/lib/api";
 
-type SaveState = "idle" | "saving" | "saved" | "unreadable" | "error";
+type SaveState =
+    | "idle"
+    | "checking"
+    | "saving"
+    | "saved"
+    | "duplicate"
+    | "unreadable"
+    | "error";
 
 const defaultMinutes = 10;
 
@@ -25,6 +32,28 @@ export function Popup() {
     async function loadTab() {
         const currentTab = await getCurrentTab();
         setTab(currentTab);
+
+        if (currentTab === null || !isSaveable(currentTab.url)) {
+            return;
+        }
+
+        await checkIfSaved(currentTab.url);
+    }
+
+    async function checkIfSaved(url: string) {
+        setSaveState("checking");
+
+        try {
+            const savedLink = await lookupLink(url);
+            if (savedLink !== null) {
+                setSaveState("duplicate");
+            } else {
+                setSaveState("idle");
+            }
+        } catch (err) {
+            console.warn("could not check if page is saved", err);
+            setSaveState("idle");
+        }
     }
 
     // the popup only runs while it's open, so retry anything waiting each time it opens
@@ -153,10 +182,22 @@ function SaveArea({ tab, saveState, saveError, onSave }: ThisPageProps) {
         return <p className="font-mono text-xs text-muted">saving…</p>;
     }
 
+    if (saveState === "checking") {
+        return <p className="font-mono text-xs text-muted">checking…</p>;
+    }
+
     if (saveState === "saved") {
         return (
             <p className="font-mono text-xs text-accent">
                 ✓ saved to your queue
+            </p>
+        );
+    }
+
+    if (saveState === "duplicate") {
+        return (
+            <p className="font-mono text-xs text-muted">
+                ✓ already in your queue
             </p>
         );
     }
