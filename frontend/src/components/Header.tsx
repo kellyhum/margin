@@ -1,7 +1,7 @@
 import { pillClass } from "@margin/shared/lib/pillClass";
 
-// add "history" and "settings" back once those pages exist
-type Page = "pick" | "library";
+// add "settings" back once that page exists
+type Page = "pick" | "library" | "history";
 
 type HeaderProps = {
     current?: Page; // leave out on pages that aren't in the nav (e.g. not found)
@@ -26,6 +26,9 @@ export function Header({ current }: HeaderProps) {
                 </NavLink>
                 <NavLink href="/library" isActive={current === "library"}>
                     library
+                </NavLink>
+                <NavLink href="/history" isActive={current === "history"}>
+                    history
                 </NavLink>
             </nav>
         </header>
