@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { Library } from "./pages/Library";
+import { History } from "./pages/History";
 import { Pick } from "./pages/Pick";
 import { NotFound } from "./pages/NotFound";
 import { sendOutboxToServer } from "@margin/shared/lib/outbox";
@@ -36,6 +37,10 @@ export default function App() {
     }
     if (path === "/library") {
         return <Library />;
+    }
+
+    if (path === "/history") {
+        return <History />;
     }
 
     return <NotFound />;
