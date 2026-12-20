@@ -4,6 +4,10 @@ wip
 
 a bookmarks reading queue that picks what fits your free time
 
+## architecture
+
+![excalidraw diagram of the client-side, server-side, worldwide-web, and supabase](./docs/architecture.png)
+
 ## testing
 
 ### misc go
