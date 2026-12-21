@@ -18,5 +18,5 @@ export type ReadEvent = {
     id: string;
     linkId: number;
     type: EventType;
-    deviceCreatedAt: string;
+    occurredAt: string;
 };

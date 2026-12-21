@@ -87,7 +87,7 @@ export function createEvent(linkId: number, type: EventType): ReadEvent {
         id: crypto.randomUUID(),
         linkId: linkId,
         type: type,
-        deviceCreatedAt: new Date().toISOString(),
+        occurredAt: new Date().toISOString(),
     };
 }
 
