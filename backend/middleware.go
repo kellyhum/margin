@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/time/rate"
 	"gorm.io/gorm"
 )
 
@@ -25,6 +26,19 @@ func userIDFromCtx(r *http.Request) (uint, bool) {
 func deviceIDFromCtx(r *http.Request) (uint, bool) {
 	id, ok := r.Context().Value(deviceIDKey).(uint)
 	return id, ok
+}
+
+// limited shared by all users
+func rateLimit(limiter *rate.Limiter, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !limiter.Allow() {
+			// no log bc brute forcing would spam logs
+			http.Error(w, "too many requests, try again in a minute", http.StatusTooManyRequests)
+			return
+		}
+
+		next(w, r)
+	}
 }
 
 func requireAuth(db *gorm.DB, logger *slog.Logger, next http.HandlerFunc) http.HandlerFunc {
