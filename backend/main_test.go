@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -42,7 +43,7 @@ func openTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("could not open test db: %v", err)
 	}
 
-	err = db.AutoMigrate(&Link{}, &ReadEvent{})
+	err = db.AutoMigrate(&Link{}, &ReadEvent{}, &User{}, &Device{})
 	if err != nil {
 		t.Fatalf("could not migrate test db: %v", err)
 	}
@@ -57,7 +58,7 @@ func newTestDB(t *testing.T) *gorm.DB {
 		testDB = openTestDB(t)
 	}
 
-	result := testDB.Exec("TRUNCATE links, read_events RESTART IDENTITY")
+	result := testDB.Exec("TRUNCATE links, read_events, users, devices RESTART IDENTITY")
 	if result.Error != nil {
 		t.Fatalf("could not empty test db: %v", result.Error)
 	}
@@ -134,10 +135,10 @@ func loadLink(t *testing.T, db *gorm.DB, linkID uint) Link {
 	return link
 }
 
-func newTestEvent(eventType EventType, deviceCreatedAt time.Time) ReadEvent {
+func newTestEvent(eventType EventType, occurredAt time.Time) ReadEvent {
 	return ReadEvent{
-		Type:            eventType,
-		DeviceCreatedAt: deviceCreatedAt,
+		Type:       eventType,
+		OccurredAt: occurredAt,
 	}
 }
 
@@ -719,8 +720,8 @@ func TestUpdateLinkObj(t *testing.T) {
 
 	saveTestLink(t, db, Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000})
 
-	startedEvent := ReadEvent{ID: "event-1", LinkID: 1, Type: EventStarted, DeviceCreatedAt: start}
-	finishedEvent := ReadEvent{ID: "event-2", LinkID: 1, Type: EventFinished, DeviceCreatedAt: finish}
+	startedEvent := ReadEvent{ID: "event-1", LinkID: 1, Type: EventStarted, OccurredAt: start}
+	finishedEvent := ReadEvent{ID: "event-2", LinkID: 1, Type: EventFinished, OccurredAt: finish}
 
 	result := db.Create(&startedEvent)
 	if result.Error != nil {
@@ -760,13 +761,13 @@ func TestSaveEventsRejectsBadInput(t *testing.T) {
 		{name: "not json", body: "oops", wantStatus: http.StatusBadRequest},
 		{name: "empty body", body: "", wantStatus: http.StatusBadRequest},
 		{name: "empty list", body: `[]`, wantStatus: http.StatusBadRequest},
-		{name: "missing id", body: `[{"linkId": 1, "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"}]`, wantStatus: http.StatusBadRequest},
-		{name: "missing link id", body: `[{"id": "event-1", "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"}]`, wantStatus: http.StatusBadRequest},
-		{name: "unknown type", body: `[{"id": "event-1", "linkId": 1, "type": "paused", "deviceCreatedAt": "2026-12-07T09:00:00Z"}]`, wantStatus: http.StatusBadRequest},
+		{name: "missing id", body: `[{"linkId": 1, "type": "started", "occurredAt": "2026-12-07T09:00:00Z"}]`, wantStatus: http.StatusBadRequest},
+		{name: "missing link id", body: `[{"id": "event-1", "type": "started", "occurredAt": "2026-12-07T09:00:00Z"}]`, wantStatus: http.StatusBadRequest},
+		{name: "unknown type", body: `[{"id": "event-1", "linkId": 1, "type": "paused", "occurredAt": "2026-12-07T09:00:00Z"}]`, wantStatus: http.StatusBadRequest},
 		{name: "missing time", body: `[{"id": "event-1", "linkId": 1, "type": "started"}]`, wantStatus: http.StatusBadRequest},
-		{name: "time far in the future", body: `[{"id": "event-1", "linkId": 1, "type": "started", "deviceCreatedAt": "2099-01-01T00:00:00Z"}]`, wantStatus: http.StatusBadRequest},
-		{name: "one bad event in the list", body: `[{"id": "event-1", "linkId": 1, "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"}, {"id": "event-2", "linkId": 1, "type": "paused", "deviceCreatedAt": "2026-12-07T09:10:00Z"}]`, wantStatus: http.StatusBadRequest},
-		{name: "link does not exist", body: `[{"id": "event-1", "linkId": 99, "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"}]`, wantStatus: http.StatusNotFound},
+		{name: "time far in the future", body: `[{"id": "event-1", "linkId": 1, "type": "started", "occurredAt": "2099-01-01T00:00:00Z"}]`, wantStatus: http.StatusBadRequest},
+		{name: "one bad event in the list", body: `[{"id": "event-1", "linkId": 1, "type": "started", "occurredAt": "2026-12-07T09:00:00Z"}, {"id": "event-2", "linkId": 1, "type": "paused", "occurredAt": "2026-12-07T09:10:00Z"}]`, wantStatus: http.StatusBadRequest},
+		{name: "link does not exist", body: `[{"id": "event-1", "linkId": 99, "type": "started", "occurredAt": "2026-12-07T09:00:00Z"}]`, wantStatus: http.StatusNotFound},
 	}
 
 	for _, testCase := range testCases {
@@ -793,8 +794,8 @@ func TestSaveEventsUpdatesLink(t *testing.T) {
 
 	handler := saveEvents(db, newTestLogger())
 	body := `[
-		{"id": "event-1", "linkId": 1, "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"},
-		{"id": "event-2", "linkId": 1, "type": "finished", "deviceCreatedAt": "2026-12-07T09:10:00Z"}
+		{"id": "event-1", "linkId": 1, "type": "started", "occurredAt": "2026-12-07T09:00:00Z"},
+		{"id": "event-2", "linkId": 1, "type": "finished", "occurredAt": "2026-12-07T09:10:00Z"}
 	]`
 	recorder := sendRequest(handler, http.MethodPost, "/api/events", body)
 
@@ -826,8 +827,8 @@ func TestSaveEventsIgnoresDuplicates(t *testing.T) {
 
 	handler := saveEvents(db, newTestLogger())
 	body := `[
-		{"id": "event-1", "linkId": 1, "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"},
-		{"id": "event-2", "linkId": 1, "type": "finished", "deviceCreatedAt": "2026-12-07T09:10:00Z"}
+		{"id": "event-1", "linkId": 1, "type": "started", "occurredAt": "2026-12-07T09:00:00Z"},
+		{"id": "event-2", "linkId": 1, "type": "finished", "occurredAt": "2026-12-07T09:10:00Z"}
 	]`
 
 	firstRecorder := sendRequest(handler, http.MethodPost, "/api/events", body)
@@ -853,7 +854,7 @@ func TestSaveEventsOutOfOrder(t *testing.T) {
 
 	handler := saveEvents(db, newTestLogger())
 
-	finishedBody := `[{"id": "event-2", "linkId": 1, "type": "finished", "deviceCreatedAt": "2026-12-07T09:10:00Z"}]`
+	finishedBody := `[{"id": "event-2", "linkId": 1, "type": "finished", "occurredAt": "2026-12-07T09:10:00Z"}]`
 	firstRecorder := sendRequest(handler, http.MethodPost, "/api/events", finishedBody)
 	checkStatus(t, firstRecorder, http.StatusOK)
 
@@ -865,7 +866,7 @@ func TestSaveEventsOutOfOrder(t *testing.T) {
 		t.Errorf("TimeSpentSecs = %d before the start arrives, want 0", linkAfterFinish.TimeSpentSecs)
 	}
 
-	startedBody := `[{"id": "event-1", "linkId": 1, "type": "started", "deviceCreatedAt": "2026-12-07T09:00:00Z"}]`
+	startedBody := `[{"id": "event-1", "linkId": 1, "type": "started", "occurredAt": "2026-12-07T09:00:00Z"}]`
 	secondRecorder := sendRequest(handler, http.MethodPost, "/api/events", startedBody)
 	checkStatus(t, secondRecorder, http.StatusOK)
 
@@ -1066,5 +1067,228 @@ func TestLookupLinkReturnsReadProgress(t *testing.T) {
 	}
 	if response.Link.TimeSpentSecs != 600 {
 		t.Errorf("Link.TimeSpentSecs = %d, want 600", response.Link.TimeSpentSecs)
+	}
+}
+
+func countUsers(t *testing.T, db *gorm.DB) int64 {
+	t.Helper()
+
+	var count int64
+
+	result := db.Model(&User{}).Count(&count)
+	if result.Error != nil {
+		t.Fatalf("could not count users: %v", result.Error)
+	}
+
+	return count
+}
+
+func countDevices(t *testing.T, db *gorm.DB) int64 {
+	t.Helper()
+
+	var count int64
+
+	result := db.Model(&Device{}).Count(&count)
+	if result.Error != nil {
+		t.Fatalf("could not count devices: %v", result.Error)
+	}
+
+	return count
+}
+
+func decodeDeviceResponse(t *testing.T, recorder *httptest.ResponseRecorder) newDeviceResponse {
+	t.Helper()
+
+	var response newDeviceResponse
+
+	err := json.NewDecoder(recorder.Body).Decode(&response)
+	if err != nil {
+		t.Fatalf("could not decode device response: %v", err)
+	}
+
+	return response
+}
+
+func TestHashToken(t *testing.T) {
+	// known sha256 test vector
+	got := hashToken("abc")
+	want := "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	if got != want {
+		t.Errorf("hashToken(%q) = %q, want %q", "abc", got, want)
+	}
+
+	firstHash := hashToken("token-a")
+	secondHash := hashToken("token-a")
+	if firstHash != secondHash {
+		t.Errorf("hashToken gave different hashes for the same token: %q and %q", firstHash, secondHash)
+	}
+
+	otherHash := hashToken("token-b")
+	if firstHash == otherHash {
+		t.Errorf("hashToken gave the same hash for different tokens: %q", firstHash)
+	}
+}
+
+func TestCreateNewUserAndDeviceRejectsBadInput(t *testing.T) {
+	testCases := []struct {
+		name string
+		body string
+	}{
+		{name: "not json", body: "oops"},
+		{name: "empty body", body: ""},
+		{name: "missing name", body: `{}`},
+		{name: "empty name", body: `{"name": ""}`},
+		{name: "only spaces", body: `{"name": "   "}`},
+		{name: "name too long", body: `{"name": "` + strings.Repeat("a", maxDeviceNameLength+1) + `"}`},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			db := newTestDB(t)
+
+			handler := createNewUserAndDevice(db, newTestLogger())
+			recorder := sendRequest(handler, http.MethodPost, "/api/devices", testCase.body)
+
+			checkStatus(t, recorder, http.StatusBadRequest)
+
+			userCount := countUsers(t, db)
+			if userCount != 0 {
+				t.Errorf("saved %d users, want 0", userCount)
+			}
+
+			deviceCount := countDevices(t, db)
+			if deviceCount != 0 {
+				t.Errorf("saved %d devices, want 0", deviceCount)
+			}
+		})
+	}
+}
+
+func TestCreateNewUserAndDevice(t *testing.T) {
+	db := newTestDB(t)
+
+	handler := createNewUserAndDevice(db, newTestLogger())
+	before := time.Now()
+	recorder := sendRequest(handler, http.MethodPost, "/api/devices", `{"name": "  My laptop  "}`)
+
+	checkStatus(t, recorder, http.StatusCreated)
+
+	contentType := recorder.Header().Get("Content-Type")
+	if contentType != "application/json" {
+		t.Errorf("Content-Type = %q, want %q", contentType, "application/json")
+	}
+
+	response := decodeDeviceResponse(t, recorder)
+
+	tokenBytes, err := hex.DecodeString(response.Token)
+	if err != nil {
+		t.Fatalf("token %q is not hex: %v", response.Token, err)
+	}
+	if len(tokenBytes) != 32 {
+		t.Errorf("token is %d bytes, want 32", len(tokenBytes))
+	}
+
+	userCount := countUsers(t, db)
+	if userCount != 1 {
+		t.Errorf("saved %d users, want 1", userCount)
+	}
+
+	deviceCount := countDevices(t, db)
+	if deviceCount != 1 {
+		t.Fatalf("saved %d devices, want 1", deviceCount)
+	}
+
+	var user User
+	result := db.First(&user)
+	if result.Error != nil {
+		t.Fatalf("could not load user: %v", result.Error)
+	}
+
+	var device Device
+	result = db.First(&device)
+	if result.Error != nil {
+		t.Fatalf("could not load device: %v", result.Error)
+	}
+
+	if device.UserID != user.ID {
+		t.Errorf("device.UserID = %d, want %d", device.UserID, user.ID)
+	}
+
+	if device.Name != "My laptop" {
+		t.Errorf("device.Name = %q, want %q", device.Name, "My laptop")
+	}
+
+	if device.TokenHash == response.Token {
+		t.Errorf("device.TokenHash is the raw token, want its hash")
+	}
+	if device.TokenHash != hashToken(response.Token) {
+		t.Errorf("device.TokenHash = %q, want hashToken(token) = %q", device.TokenHash, hashToken(response.Token))
+	}
+
+	wantExpiresAt := before.Add(tokenExpiry)
+	if device.ExpiresAt.Before(wantExpiresAt.Add(-time.Minute)) || device.ExpiresAt.After(wantExpiresAt.Add(time.Minute)) {
+		t.Errorf("device.ExpiresAt = %v, want about %v", device.ExpiresAt, wantExpiresAt)
+	}
+
+	if device.RevokedAt != nil {
+		t.Errorf("device.RevokedAt = %v, want nil", *device.RevokedAt)
+	}
+}
+
+func TestCreateNewUserAndDeviceAcceptsMaxLengthNames(t *testing.T) {
+	testCases := []struct {
+		name       string
+		deviceName string
+	}{
+		{name: "ascii", deviceName: strings.Repeat("a", maxDeviceNameLength)},
+		{name: "multi-byte characters count once each", deviceName: strings.Repeat("é", maxDeviceNameLength)},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			db := newTestDB(t)
+
+			handler := createNewUserAndDevice(db, newTestLogger())
+			recorder := sendRequest(handler, http.MethodPost, "/api/devices", `{"name": "`+testCase.deviceName+`"}`)
+
+			checkStatus(t, recorder, http.StatusCreated)
+
+			var device Device
+			result := db.First(&device)
+			if result.Error != nil {
+				t.Fatalf("could not load device: %v", result.Error)
+			}
+			if device.Name != testCase.deviceName {
+				t.Errorf("device.Name = %q, want %q", device.Name, testCase.deviceName)
+			}
+		})
+	}
+}
+
+func TestCreateNewUserAndDeviceGivesUniqueTokens(t *testing.T) {
+	db := newTestDB(t)
+
+	handler := createNewUserAndDevice(db, newTestLogger())
+
+	firstRecorder := sendRequest(handler, http.MethodPost, "/api/devices", `{"name": "Laptop"}`)
+	checkStatus(t, firstRecorder, http.StatusCreated)
+	firstResponse := decodeDeviceResponse(t, firstRecorder)
+
+	secondRecorder := sendRequest(handler, http.MethodPost, "/api/devices", `{"name": "Laptop"}`)
+	checkStatus(t, secondRecorder, http.StatusCreated)
+	secondResponse := decodeDeviceResponse(t, secondRecorder)
+
+	if firstResponse.Token == secondResponse.Token {
+		t.Errorf("both devices got the same token %q", firstResponse.Token)
+	}
+
+	userCount := countUsers(t, db)
+	if userCount != 2 {
+		t.Errorf("saved %d users, want 2", userCount)
+	}
+
+	deviceCount := countDevices(t, db)
+	if deviceCount != 2 {
+		t.Errorf("saved %d devices, want 2", deviceCount)
 	}
 }
