@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -70,7 +71,34 @@ func newTestLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
+// handler tests skip requireAuth and put these ids in the context themselves.
+// links have no foreign key to users, so these users don't need rows in the db
+const (
+	testUserID    uint = 1
+	testDeviceID  uint = 1
+	otherUserID   uint = 2
+	otherDeviceID uint = 2
+)
+
+// sends the request as the test user, the same way requireAuth would after checking a token
 func sendRequest(handler http.HandlerFunc, method string, path string, body string) *httptest.ResponseRecorder {
+	return sendRequestAs(handler, testUserID, testDeviceID, method, path, body)
+}
+
+func sendRequestAs(handler http.HandlerFunc, userID uint, deviceID uint, method string, path string, body string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+
+	ctx := context.WithValue(request.Context(), userIDKey, userID)
+	ctx = context.WithValue(ctx, deviceIDKey, deviceID)
+
+	recorder := httptest.NewRecorder()
+	handler(recorder, request.WithContext(ctx))
+
+	return recorder
+}
+
+// sends the request with no user in the context, like a route someone forgot to wrap in requireAuth
+func sendRequestWithoutUser(handler http.HandlerFunc, method string, path string, body string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	recorder := httptest.NewRecorder()
 
@@ -100,8 +128,13 @@ func countLinks(t *testing.T, db *gorm.DB) int64 {
 	return count
 }
 
+// saves the link for the test user unless it already has a UserID
 func saveTestLink(t *testing.T, db *gorm.DB, link Link) {
 	t.Helper()
+
+	if link.UserID == 0 {
+		link.UserID = testUserID
+	}
 
 	result := db.Create(&link)
 	if result.Error != nil {
@@ -597,8 +630,8 @@ func TestGetLinksEmpty(t *testing.T) {
 func TestGetLinksReturnsSavedLinks(t *testing.T) {
 	db := newTestDB(t)
 
-	article := Link{Url: "https://go.dev/blog/a", Title: "An article", Type: "article", WordCount: 400}
-	video := Link{Url: "https://youtu.be/abc", Title: "A video", Type: "video", WordCount: 0}
+	article := Link{UserID: testUserID, Url: "https://go.dev/blog/a", Title: "An article", Type: "article", WordCount: 400}
+	video := Link{UserID: testUserID, Url: "https://youtu.be/abc", Title: "A video", Type: "video", WordCount: 0}
 
 	result := db.Create(&article)
 	if result.Error != nil {
@@ -1290,5 +1323,428 @@ func TestCreateNewUserAndDeviceGivesUniqueTokens(t *testing.T) {
 	deviceCount := countDevices(t, db)
 	if deviceCount != 2 {
 		t.Errorf("saved %d devices, want 2", deviceCount)
+	}
+}
+
+// user isolation (idor) tests
+func TestHandlersRejectRequestsWithoutUser(t *testing.T) {
+	db := newTestDB(t)
+	logger := newTestLogger()
+
+	testCases := []struct {
+		name    string
+		handler http.HandlerFunc
+		method  string
+		path    string
+		body    string
+	}{
+		{name: "save link", handler: saveLink(db, logger), method: http.MethodPost, path: "/api/links", body: `{"url": "https://example.com/a"}`},
+		{name: "get links", handler: getLinks(db, logger), method: http.MethodGet, path: "/api/links"},
+		{name: "lookup link", handler: lookupLink(db, logger), method: http.MethodGet, path: "/api/links/lookup?url=" + url.QueryEscape("https://example.com/a")},
+		{name: "pick link", handler: pickLink(db, logger), method: http.MethodGet, path: "/api/pick?minutes=10"},
+		{name: "save events", handler: saveEvents(db, logger), method: http.MethodPost, path: "/api/events", body: `[{"id": "event-1", "linkId": 1, "type": "started", "occurredAt": "2026-12-07T09:00:00Z"}]`},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			recorder := sendRequestWithoutUser(testCase.handler, testCase.method, testCase.path, testCase.body)
+
+			checkStatus(t, recorder, http.StatusUnauthorized)
+		})
+	}
+}
+
+func TestSaveLinkSetsUserID(t *testing.T) {
+	db := newTestDB(t)
+	server := newTestArticleServer(t)
+	handler := saveLink(db, newTestLogger())
+
+	recorder := sendRequest(handler, http.MethodPost, "/api/links", `{"url": "`+server.URL+`/article"}`)
+	checkStatus(t, recorder, http.StatusCreated)
+
+	link := loadLink(t, db, 1)
+	if link.UserID != testUserID {
+		t.Errorf("link.UserID = %d, want %d", link.UserID, testUserID)
+	}
+}
+
+func TestSaveLinkSameURLForDifferentUsers(t *testing.T) {
+	db := newTestDB(t)
+	server := newTestArticleServer(t)
+	handler := saveLink(db, newTestLogger())
+
+	body := `{"url": "` + server.URL + `/article"}`
+
+	firstRecorder := sendRequest(handler, http.MethodPost, "/api/links", body)
+	checkStatus(t, firstRecorder, http.StatusCreated)
+
+	secondRecorder := sendRequestAs(handler, otherUserID, otherDeviceID, http.MethodPost, "/api/links", body)
+	checkStatus(t, secondRecorder, http.StatusCreated)
+
+	var links []Link
+	result := db.Order("user_id ASC").Find(&links)
+	if result.Error != nil {
+		t.Fatalf("could not load links: %v", result.Error)
+	}
+
+	if len(links) != 2 {
+		t.Fatalf("saved %d links, want 2", len(links))
+	}
+	if links[0].UserID != testUserID || links[1].UserID != otherUserID {
+		t.Errorf("link user ids = %d and %d, want %d and %d", links[0].UserID, links[1].UserID, testUserID, otherUserID)
+	}
+}
+
+func TestGetLinksOnlyReturnsOwnLinks(t *testing.T) {
+	db := newTestDB(t)
+
+	saveTestLink(t, db, Link{Url: "https://example.com/mine", Title: "Mine", Type: "article", WordCount: 1000})
+	saveTestLink(t, db, Link{UserID: otherUserID, Url: "https://example.com/theirs", Title: "Theirs", Type: "article", WordCount: 1000})
+
+	handler := getLinks(db, newTestLogger())
+	recorder := sendRequest(handler, http.MethodGet, "/api/links", "")
+
+	checkStatus(t, recorder, http.StatusOK)
+
+	var links []Link
+	err := json.NewDecoder(recorder.Body).Decode(&links)
+	if err != nil {
+		t.Fatalf("could not decode response: %v", err)
+	}
+
+	if len(links) != 1 {
+		t.Fatalf("got %d links, want 1", len(links))
+	}
+	if links[0].Title != "Mine" {
+		t.Errorf("got %q, want %q", links[0].Title, "Mine")
+	}
+}
+
+func TestPickLinkIgnoresOtherUsersLinks(t *testing.T) {
+	db := newTestDB(t)
+
+	twoDaysAgo := time.Now().Add(-48 * time.Hour)
+
+	// theirs is older, so it would be picked if the user check was missing
+	saveTestLink(t, db, Link{UserID: otherUserID, Url: "https://example.com/theirs", Title: "Theirs", Type: "article", WordCount: 1000, CreatedAt: twoDaysAgo})
+	saveTestLink(t, db, Link{Url: "https://example.com/mine", Title: "Mine", Type: "article", WordCount: 1000, CreatedAt: time.Now()})
+
+	handler := pickLink(db, newTestLogger())
+	recorder := sendRequest(handler, http.MethodGet, "/api/pick?minutes=10", "")
+
+	checkStatus(t, recorder, http.StatusOK)
+
+	var pickedLink Link
+	err := json.NewDecoder(recorder.Body).Decode(&pickedLink)
+	if err != nil {
+		t.Fatalf("could not decode response: %v", err)
+	}
+
+	if pickedLink.Title != "Mine" {
+		t.Errorf("picked %q, want %q", pickedLink.Title, "Mine")
+	}
+}
+
+func TestPickLinkOnlyOtherUsersLinksFit(t *testing.T) {
+	db := newTestDB(t)
+
+	saveTestLink(t, db, Link{UserID: otherUserID, Url: "https://example.com/theirs", Title: "Theirs", Type: "article", WordCount: 1000})
+
+	handler := pickLink(db, newTestLogger())
+	recorder := sendRequest(handler, http.MethodGet, "/api/pick?minutes=10", "")
+
+	checkStatus(t, recorder, http.StatusNotFound)
+}
+
+func TestLookupLinkIgnoresOtherUsersLinks(t *testing.T) {
+	db := newTestDB(t)
+
+	saveTestLink(t, db, Link{UserID: otherUserID, Url: "https://example.com/a", Title: "Theirs", Type: "article", WordCount: 1000})
+
+	response := sendLookupRequest(t, db, "https://example.com/a")
+
+	if response.Exists {
+		t.Errorf("Exists = true for another user's link, want false")
+	}
+	if response.Link != nil {
+		t.Errorf("Link = %+v, want nil", *response.Link)
+	}
+}
+
+func TestSaveEventsRejectsOtherUsersLinks(t *testing.T) {
+	testCases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "only their link",
+			body: `[{"id": "event-1", "linkId": 2, "type": "finished", "occurredAt": "2026-12-07T09:10:00Z"}]`,
+		},
+		{
+			name: "my link and their link in one batch",
+			body: `[
+				{"id": "event-1", "linkId": 1, "type": "finished", "occurredAt": "2026-12-07T09:10:00Z"},
+				{"id": "event-2", "linkId": 2, "type": "finished", "occurredAt": "2026-12-07T09:10:00Z"}
+			]`,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			db := newTestDB(t)
+			saveTestLink(t, db, Link{Url: "https://example.com/mine", Title: "Mine", Type: "article", WordCount: 1000})
+			saveTestLink(t, db, Link{UserID: otherUserID, Url: "https://example.com/theirs", Title: "Theirs", Type: "article", WordCount: 1000})
+
+			handler := saveEvents(db, newTestLogger())
+			recorder := sendRequest(handler, http.MethodPost, "/api/events", testCase.body)
+
+			// 404 not 403, so you can't tell their link exists
+			checkStatus(t, recorder, http.StatusNotFound)
+
+			count := countReadEvents(t, db)
+			if count != 0 {
+				t.Errorf("saved %d read events, want 0", count)
+			}
+
+			for _, linkID := range []uint{1, 2} {
+				link := loadLink(t, db, linkID)
+				if link.FinishedAt != nil {
+					t.Errorf("link %d FinishedAt = %v, want nil", linkID, *link.FinishedAt)
+				}
+			}
+		})
+	}
+}
+
+func TestSaveEventsSetsDeviceID(t *testing.T) {
+	db := newTestDB(t)
+	saveTestLink(t, db, Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000})
+
+	handler := saveEvents(db, newTestLogger())
+	body := `[
+		{"id": "event-1", "linkId": 1, "type": "started", "occurredAt": "2026-12-07T09:00:00Z"},
+		{"id": "event-2", "linkId": 1, "type": "finished", "occurredAt": "2026-12-07T09:10:00Z"}
+	]`
+	recorder := sendRequest(handler, http.MethodPost, "/api/events", body)
+
+	checkStatus(t, recorder, http.StatusOK)
+
+	var events []ReadEvent
+	result := db.Find(&events)
+	if result.Error != nil {
+		t.Fatalf("could not load read events: %v", result.Error)
+	}
+
+	for _, event := range events {
+		if event.DeviceID != testDeviceID {
+			t.Errorf("event %q DeviceID = %d, want %d", event.ID, event.DeviceID, testDeviceID)
+		}
+	}
+}
+
+func TestSaveEventsSameIDFromDifferentDevices(t *testing.T) {
+	db := newTestDB(t)
+	saveTestLink(t, db, Link{Url: "https://example.com/mine", Title: "Mine", Type: "article", WordCount: 1000})
+	saveTestLink(t, db, Link{UserID: otherUserID, Url: "https://example.com/theirs", Title: "Theirs", Type: "article", WordCount: 1000})
+
+	handler := saveEvents(db, newTestLogger())
+
+	myBody := `[{"id": "event-1", "linkId": 1, "type": "finished", "occurredAt": "2026-12-07T09:10:00Z"}]`
+	firstRecorder := sendRequest(handler, http.MethodPost, "/api/events", myBody)
+	checkStatus(t, firstRecorder, http.StatusOK)
+
+	// same event id, different device: must not be dropped as a duplicate
+	theirBody := `[{"id": "event-1", "linkId": 2, "type": "finished", "occurredAt": "2026-12-07T09:10:00Z"}]`
+	secondRecorder := sendRequestAs(handler, otherUserID, otherDeviceID, http.MethodPost, "/api/events", theirBody)
+	checkStatus(t, secondRecorder, http.StatusOK)
+
+	count := countReadEvents(t, db)
+	if count != 2 {
+		t.Errorf("saved %d read events, want 2", count)
+	}
+
+	theirLink := loadLink(t, db, 2)
+	if theirLink.FinishedAt == nil {
+		t.Errorf("their link FinishedAt = nil, want a time (their event was dropped)")
+	}
+}
+
+// requireAuth tests
+
+// stands in for the real handler and remembers what requireAuth passed it
+type authCapture struct {
+	called   bool
+	userID   uint
+	userOK   bool
+	deviceID uint
+	deviceOK bool
+}
+
+func newCaptureHandler(capture *authCapture) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		capture.called = true
+		capture.userID, capture.userOK = userIDFromCtx(r)
+		capture.deviceID, capture.deviceOK = deviceIDFromCtx(r)
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
+func sendAuthRequest(handler http.HandlerFunc, authHeader string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodGet, "/api/links", nil)
+	if authHeader != "" {
+		request.Header.Set("Authorization", authHeader)
+	}
+
+	recorder := httptest.NewRecorder()
+	handler(recorder, request)
+
+	return recorder
+}
+
+// makes a user and a device that logs in with the given token
+func createTestDevice(t *testing.T, db *gorm.DB, token string, expiresAt time.Time, revokedAt *time.Time) Device {
+	t.Helper()
+
+	user := User{}
+	result := db.Create(&user)
+	if result.Error != nil {
+		t.Fatalf("could not create test user: %v", result.Error)
+	}
+
+	device := Device{
+		UserID:    user.ID,
+		Name:      "Test device",
+		TokenHash: hashToken(token),
+		ExpiresAt: expiresAt,
+		RevokedAt: revokedAt,
+	}
+	result = db.Create(&device)
+	if result.Error != nil {
+		t.Fatalf("could not create test device: %v", result.Error)
+	}
+
+	return device
+}
+
+func loadDevice(t *testing.T, db *gorm.DB, deviceID uint) Device {
+	t.Helper()
+
+	var device Device
+
+	result := db.First(&device, deviceID)
+	if result.Error != nil {
+		t.Fatalf("could not load device %d: %v", deviceID, result.Error)
+	}
+
+	return device
+}
+
+func TestRequireAuthAcceptsValidToken(t *testing.T) {
+	db := newTestDB(t)
+
+	// a second user first, so the ids checked below aren't all just 1
+	createTestDevice(t, db, "someone-elses-token", time.Now().Add(24*time.Hour), nil)
+	device := createTestDevice(t, db, "good-token", time.Now().Add(24*time.Hour), nil)
+
+	capture := &authCapture{}
+	handler := requireAuth(db, newTestLogger(), newCaptureHandler(capture))
+
+	recorder := sendAuthRequest(handler, "Bearer good-token")
+
+	checkStatus(t, recorder, http.StatusOK)
+
+	if !capture.called {
+		t.Fatalf("next handler was not called")
+	}
+	if !capture.userOK || capture.userID != device.UserID {
+		t.Errorf("user id in context = %d (found %v), want %d", capture.userID, capture.userOK, device.UserID)
+	}
+	if !capture.deviceOK || capture.deviceID != device.ID {
+		t.Errorf("device id in context = %d (found %v), want %d", capture.deviceID, capture.deviceOK, device.ID)
+	}
+}
+
+func TestRequireAuthExtendsExpiry(t *testing.T) {
+	db := newTestDB(t)
+
+	device := createTestDevice(t, db, "good-token", time.Now().Add(24*time.Hour), nil)
+
+	handler := requireAuth(db, newTestLogger(), newCaptureHandler(&authCapture{}))
+
+	before := time.Now()
+	recorder := sendAuthRequest(handler, "Bearer good-token")
+	checkStatus(t, recorder, http.StatusOK)
+
+	updatedDevice := loadDevice(t, db, device.ID)
+
+	wantExpiresAt := before.Add(tokenExpiry)
+	if updatedDevice.ExpiresAt.Before(wantExpiresAt.Add(-time.Minute)) || updatedDevice.ExpiresAt.After(wantExpiresAt.Add(time.Minute)) {
+		t.Errorf("ExpiresAt = %v, want about %v", updatedDevice.ExpiresAt, wantExpiresAt)
+	}
+}
+
+func TestRequireAuthRejectsBadTokens(t *testing.T) {
+	testCases := []struct {
+		name       string
+		authHeader string
+	}{
+		{name: "no header", authHeader: ""},
+		{name: "token with no bearer prefix", authHeader: "good-token"},
+		{name: "different scheme", authHeader: "Basic good-token"},
+		{name: "bearer with no space", authHeader: "Bearergood-token"},
+		{name: "bearer with no token", authHeader: "Bearer "},
+		{name: "wrong token", authHeader: "Bearer wrong-token"},
+		{name: "stored hash instead of the token", authHeader: "Bearer " + hashToken("good-token")},
+		{name: "revoked token", authHeader: "Bearer revoked-token"},
+		{name: "expired token", authHeader: "Bearer expired-token"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			db := newTestDB(t)
+
+			revokedAt := time.Now().Add(-time.Hour)
+			createTestDevice(t, db, "good-token", time.Now().Add(24*time.Hour), nil)
+			createTestDevice(t, db, "revoked-token", time.Now().Add(24*time.Hour), &revokedAt)
+			createTestDevice(t, db, "expired-token", time.Now().Add(-time.Hour), nil)
+
+			capture := &authCapture{}
+			handler := requireAuth(db, newTestLogger(), newCaptureHandler(capture))
+
+			recorder := sendAuthRequest(handler, testCase.authHeader)
+
+			checkStatus(t, recorder, http.StatusUnauthorized)
+
+			if capture.called {
+				t.Errorf("next handler was called, want it skipped")
+			}
+		})
+	}
+}
+
+func TestRequireAuthDoesNotExtendRejectedTokens(t *testing.T) {
+	db := newTestDB(t)
+
+	revokedAt := time.Now().Add(-time.Hour)
+	revokedDevice := createTestDevice(t, db, "revoked-token", time.Now().Add(24*time.Hour), &revokedAt)
+	expiredDevice := createTestDevice(t, db, "expired-token", time.Now().Add(-time.Hour), nil)
+
+	// reload so the times have the db's precision before comparing
+	revokedBefore := loadDevice(t, db, revokedDevice.ID)
+	expiredBefore := loadDevice(t, db, expiredDevice.ID)
+
+	handler := requireAuth(db, newTestLogger(), newCaptureHandler(&authCapture{}))
+
+	checkStatus(t, sendAuthRequest(handler, "Bearer revoked-token"), http.StatusUnauthorized)
+	checkStatus(t, sendAuthRequest(handler, "Bearer expired-token"), http.StatusUnauthorized)
+
+	revokedAfter := loadDevice(t, db, revokedDevice.ID)
+	if !revokedAfter.ExpiresAt.Equal(revokedBefore.ExpiresAt) {
+		t.Errorf("revoked device ExpiresAt changed from %v to %v", revokedBefore.ExpiresAt, revokedAfter.ExpiresAt)
+	}
+
+	expiredAfter := loadDevice(t, db, expiredDevice.ID)
+	if !expiredAfter.ExpiresAt.Equal(expiredBefore.ExpiresAt) {
+		t.Errorf("expired device ExpiresAt changed from %v to %v", expiredBefore.ExpiresAt, expiredAfter.ExpiresAt)
 	}
 }

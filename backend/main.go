@@ -74,9 +74,9 @@ const (
 )
 
 type ReadEvent struct {
-	ID         string // unique per event on the device
+	ID         string `gorm:"primaryKey"` // unique per event on the device
 	LinkID     uint
-	DeviceID   uint
+	DeviceID   uint `gorm:"primaryKey"`
 	Type       EventType
 	OccurredAt time.Time
 	CreatedAt  time.Time
@@ -272,6 +272,13 @@ func normalizeLink(urlStr string) (*url.URL, error) {
 
 func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := userIDFromCtx(r)
+		if !ok {
+			logger.Error("missing user id in context")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
 		var req inputSaveLinkRequest
 
 		r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
@@ -296,8 +303,9 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		linkType := getLinkType(parsedURL)
 
 		link = Link{
-			Url:  parsedURL.String(),
-			Type: linkType,
+			UserID: userID,
+			Url:    parsedURL.String(),
+			Type:   linkType,
 		}
 
 		if linkType == "video" {
@@ -363,9 +371,16 @@ func saveLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 
 func getLinks(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := userIDFromCtx(r)
+		if !ok {
+			logger.Error("missing user id in context")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
 		links := []Link{}
 
-		result := db.Find(&links)
+		result := db.Where("user_id = ?", userID).Find(&links)
 		if result.Error != nil {
 			logger.Error("could not get links from db",
 				"error", result.Error)
@@ -403,6 +418,13 @@ func parseExcludeIDs(excludeParam string) ([]int, error) {
 
 func pickLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := userIDFromCtx(r)
+		if !ok {
+			logger.Error("missing user id in context")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
 		excludeIDs, err := parseExcludeIDs(r.URL.Query().Get("exclude"))
 		if err != nil {
 			logger.Error("error converting exclude id to number",
@@ -438,7 +460,8 @@ func pickLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		maxWords := minutes * UserWPM
 		recommendation := Link{}
 
-		query := db.Where("finished_at IS NULL").
+		query := db.Where("user_id = ?", userID).
+			Where("finished_at IS NULL").
 			Where("0 < word_count AND word_count <= ?", maxWords).
 			Where("type = ?", "article")
 
@@ -551,6 +574,13 @@ func validateEvent(event eventRequest) error {
 
 func lookupLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := userIDFromCtx(r)
+		if !ok {
+			logger.Error("missing user id in context")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
 		urlParam := r.URL.Query().Get("url")
 		if urlParam == "" {
 			logger.Error("missing url")
@@ -567,7 +597,7 @@ func lookupLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		}
 
 		var link Link
-		result := db.Where("url = ?", parsedURL.String()).
+		result := db.Where("user_id = ? AND url = ?", userID, parsedURL.String()).
 			Limit(1).
 			Find(&link)
 		if result.Error != nil {
@@ -596,6 +626,19 @@ func lookupLink(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 
 func saveEvents(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := userIDFromCtx(r)
+		if !ok {
+			logger.Error("missing user id in context")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		deviceID, ok := deviceIDFromCtx(r)
+		if !ok {
+			logger.Error("missing device id in context")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
 		r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
 
 		var eventRequests []eventRequest
@@ -631,13 +674,15 @@ func saveEvents(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 				LinkID:     eventRequest.LinkID,
 				Type:       eventRequest.Type,
 				OccurredAt: eventRequest.OccurredAt,
+				DeviceID:   deviceID,
 			}
 			readEvents = append(readEvents, readEvent)
 			linkIDs[eventRequest.LinkID] = true
 		}
 
 		for linkID := range linkIDs {
-			result := db.First(&Link{}, linkID)
+			// 404 (not 403) for other users' links to idor leaking info
+			result := db.Where("id = ? AND user_id = ?", linkID, userID).First(&Link{})
 			if errors.Is(result.Error, gorm.ErrRecordNotFound) {
 				logger.Error("link does not exist",
 					"link_id", linkID)
@@ -788,11 +833,11 @@ func main() {
 
 	http.HandleFunc("GET /api/healthz", healthz(logger))
 	http.HandleFunc("GET /api/readyz", readyz(db, logger))
-	http.HandleFunc("POST /api/links", saveLink(db, logger))
-	http.HandleFunc("GET /api/links", getLinks(db, logger))
-	http.HandleFunc("GET /api/links/lookup", lookupLink(db, logger))
-	http.HandleFunc("GET /api/pick", pickLink(db, logger)) // takes the ?minutes=X param
-	http.HandleFunc("POST /api/events", saveEvents(db, logger))
+	http.HandleFunc("POST /api/links", requireAuth(db, logger, saveLink(db, logger)))
+	http.HandleFunc("GET /api/links", requireAuth(db, logger, getLinks(db, logger)))
+	http.HandleFunc("GET /api/links/lookup", requireAuth(db, logger, lookupLink(db, logger)))
+	http.HandleFunc("GET /api/pick", requireAuth(db, logger, pickLink(db, logger))) // takes the ?minutes=X param
+	http.HandleFunc("POST /api/events", requireAuth(db, logger, saveEvents(db, logger)))
 	http.HandleFunc("POST /api/devices", createNewUserAndDevice(db, logger)) // body: {"name": "..."}
 
 	err = db.AutoMigrate(&Link{}, &ReadEvent{}, &User{}, &Device{})
