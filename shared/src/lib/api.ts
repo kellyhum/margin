@@ -1,4 +1,5 @@
 import type { EventType, Link, ReadEvent } from "./types";
+import { clearToken, getToken } from "./token";
 
 // the website leaves VITE_API_URL unset, so calls stay "/api/..." and go through the Vite proxy.
 // the extension has no proxy, so it sets the server's full address in .env.local
@@ -11,8 +12,46 @@ type LookupResponse = {
     link: Link | null;
 };
 
+type NewDeviceResponse = {
+    token: string;
+};
+
+// fetch with this device's token attached
+async function authedFetch(path: string, init: RequestInit = {}) {
+    const token = await getToken();
+    // don't send it at all: the 401 would clear the token and redirect to /welcome, even from /welcome
+    if (token === null) {
+        throw new Error("this device has no token yet");
+    }
+
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+    const res = await fetch(`${apiUrl}${path}`, { ...init, headers: headers });
+
+    // the token expired or was revoked, so it's no use anymore
+    if (res.status === 401) {
+        await clearToken();
+    }
+
+    return res;
+}
+
+export async function createDevice(name: string): Promise<string> {
+    const res = await fetch(`${apiUrl}/api/devices`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name }),
+    });
+    if (!res.ok) {
+        throw new Error(`POST /api/devices failed with ${res.status}`);
+    }
+
+    const body: NewDeviceResponse = await res.json();
+    return body.token;
+}
+
 export async function fetchLinks(): Promise<Link[]> {
-    const res = await fetch(`${apiUrl}/api/links`);
+    const res = await authedFetch("/api/links");
     if (!res.ok) {
         throw new Error(`GET /api/links failed with ${res.status}`);
     }
@@ -21,7 +60,7 @@ export async function fetchLinks(): Promise<Link[]> {
 }
 
 export async function saveLink(url: string): Promise<SaveResult> {
-    const res = await fetch(`${apiUrl}/api/links`, {
+    const res = await authedFetch("/api/links", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: url }),
@@ -47,7 +86,7 @@ export async function lookupLink(url: string): Promise<Link | null> {
     const query = new URLSearchParams();
     query.set("url", url);
 
-    const res = await fetch(`${apiUrl}/api/links/lookup?${query.toString()}`);
+    const res = await authedFetch(`/api/links/lookup?${query.toString()}`);
     if (!res.ok) {
         throw new Error(`GET /api/links/lookup failed with ${res.status}`);
     }
@@ -71,7 +110,7 @@ export async function fetchPick(
         query.set("exclude", excludeIds.join(","));
     }
 
-    const res = await fetch(`${apiUrl}/api/pick?${query.toString()}`);
+    const res = await authedFetch(`/api/pick?${query.toString()}`);
     if (res.status === 404) {
         return null;
     }
@@ -92,7 +131,7 @@ export function createEvent(linkId: number, type: EventType): ReadEvent {
 }
 
 export async function sendEvents(events: ReadEvent[]): Promise<void> {
-    const res = await fetch(`${apiUrl}/api/events`, {
+    const res = await authedFetch("/api/events", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(events),

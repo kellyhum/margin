@@ -9,6 +9,10 @@ import { PickActions } from "@margin/shared/components/PickActions";
 import { getCurrentTab, isSaveable, type CurrentTab } from "./lib/tab";
 import { PopupHeader } from "./components/PopupHeader";
 import { lookupLink, saveLink } from "@margin/shared/lib/api";
+import { getToken, onTokenCleared } from "@margin/shared/lib/token";
+import { NewDeviceLanding } from "@margin/shared/components/NewDeviceLanding";
+
+type TokenState = "checking" | "missing" | "present";
 
 type SaveState =
     | "idle"
@@ -23,42 +27,63 @@ const defaultMinutes = 10;
 
 // ---------- popup ----------
 
+// no token yet = show the welcome form instead
 export function Popup() {
+    const [tokenState, setTokenState] = useState<TokenState>("checking");
+
+    useEffect(() => {
+        async function checkToken() {
+            const token = await getToken();
+            setTokenState(token === null ? "missing" : "present");
+        }
+
+        checkToken();
+        onTokenCleared(() => setTokenState("missing"));
+    }, []);
+
+    if (tokenState === "checking") {
+        return null;
+    }
+
+    if (tokenState === "missing") {
+        return <PopupWelcome onStarted={() => setTokenState("present")} />;
+    }
+
+    return <PopupHome />;
+}
+
+function PopupHome() {
     const [tab, setTab] = useState<CurrentTab | null>(null);
     const [saveState, setSaveState] = useState<SaveState>("idle");
     const [saveError, setSaveError] = useState<string | null>(null);
     const picker = usePick(defaultMinutes);
 
-    async function loadTab() {
-        const currentTab = await getCurrentTab();
-        setTab(currentTab);
-
-        if (currentTab === null || !isSaveable(currentTab.url)) {
-            return;
-        }
-
-        await checkIfSaved(currentTab.url);
-    }
-
-    async function checkIfSaved(url: string) {
-        setSaveState("checking");
-
-        try {
-            const savedLink = await lookupLink(url);
-            if (savedLink !== null) {
-                setSaveState("duplicate");
-            } else {
-                setSaveState("idle");
-            }
-        } catch (err) {
-            console.warn("could not check if page is saved", err);
-            setSaveState("idle");
-        }
-    }
-
-    // the popup only runs while it's open, so retry anything waiting each time it opens
+    // the popup only runs while it's open, so retry anything waiting each time it opens.
+    // state is only set inside .then callbacks, not directly in the effect (react-hooks/set-state-in-effect)
     useEffect(() => {
-        loadTab();
+        getCurrentTab().then((currentTab) => {
+            setTab(currentTab);
+
+            if (currentTab === null || !isSaveable(currentTab.url)) {
+                return;
+            }
+
+            // check if this page is already saved
+            setSaveState("checking");
+            lookupLink(currentTab.url)
+                .then((savedLink) => {
+                    if (savedLink !== null) {
+                        setSaveState("duplicate");
+                    } else {
+                        setSaveState("idle");
+                    }
+                })
+                .catch((err) => {
+                    console.warn("could not check if page is saved", err);
+                    setSaveState("idle");
+                });
+        });
+
         sendOutboxToServer();
     }, []);
 
@@ -133,6 +158,24 @@ export function Popup() {
 }
 
 // ---------- pieces of the popup ----------
+
+function PopupWelcome({ onStarted }: { onStarted: () => void }) {
+    return (
+        <div className="flex flex-col gap-6 p-5">
+            <PopupHeader />
+
+            <section className="flex flex-col gap-2">
+                <h2 className="text-row font-medium">welcome to margin</h2>
+                <p className="text-xs leading-relaxed text-ink/80">
+                    save pages now, read them when you have a few minutes. no
+                    account or password: this device gets its own key.
+                </p>
+            </section>
+
+            <NewDeviceLanding onStarted={onStarted} />
+        </div>
+    );
+}
 
 type ThisPageProps = {
     tab: CurrentTab | null;

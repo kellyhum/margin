@@ -26,6 +26,12 @@ function replaceOutbox(events: ReadEvent[]) {
     }
 }
 
+// for "start fresh": events from the old library can't be sent with the new token.
+// the server 404s the whole batch, so they'd block every new event too
+export function clearOutbox() {
+    replaceOutbox([]);
+}
+
 export function addToOutbox(event: ReadEvent) {
     const events = readOutbox();
     events.push(event);
