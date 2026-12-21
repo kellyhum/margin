@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { createDevice } from "../lib/api";
 import { getErrorMessage } from "../lib/errors";
+import { saveToken } from "../lib/token";
+import { clearOutbox } from "../lib/outbox";
 
 // matches maxDeviceNameLength in the backend
 const maxDeviceNameLength = 30;
 
 type NewDeviceLandingProps = {
-    onStarted: (token: string) => void;
+    onStarted: () => void; // token alr saved when this runs
 };
 
 export function NewDeviceLanding({ onStarted }: NewDeviceLandingProps) {
@@ -28,7 +30,9 @@ export function NewDeviceLanding({ onStarted }: NewDeviceLandingProps) {
 
         try {
             const token = await createDevice(trimmed);
-            onStarted(token);
+            await saveToken(token);
+            clearOutbox();
+            onStarted();
         } catch (err) {
             setError(`couldn't start: ${getErrorMessage(err)}`);
             setStarting(false);

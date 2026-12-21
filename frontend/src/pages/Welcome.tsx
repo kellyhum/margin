@@ -2,7 +2,6 @@ import { NewDeviceLanding } from "@margin/shared/components/NewDeviceLanding";
 import { Header } from "../components/Header";
 
 export function Welcome() {
-    // the token isn't saved anywhere yet
     function goToPick() {
         window.location.replace("/");
     }

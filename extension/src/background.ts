@@ -1,5 +1,10 @@
 import { saveLink } from "@margin/shared/lib/api";
+import { setTokenStore } from "@margin/shared/lib/token";
 import { isSaveable } from "./lib/tab";
+import { chromeTokenStore } from "./lib/token";
+
+// background script doesnt have localStorage -> store token in chrome.storage
+setTokenStore(chromeTokenStore);
 
 const badgeTime = 2500;
 
