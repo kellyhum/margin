@@ -11,6 +11,24 @@ type LookupResponse = {
     link: Link | null;
 };
 
+type NewDeviceResponse = {
+    token: string;
+};
+
+export async function createDevice(name: string): Promise<string> {
+    const res = await fetch(`${apiUrl}/api/devices`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name }),
+    });
+    if (!res.ok) {
+        throw new Error(`POST /api/devices failed with ${res.status}`);
+    }
+
+    const body: NewDeviceResponse = await res.json();
+    return body.token;
+}
+
 export async function fetchLinks(): Promise<Link[]> {
     const res = await fetch(`${apiUrl}/api/links`);
     if (!res.ok) {
