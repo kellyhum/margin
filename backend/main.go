@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/joho/godotenv"
+	"golang.org/x/time/rate"
 
 	"bytes"
 	"errors"
@@ -33,6 +35,9 @@ const maxPageLoadTime = 5 * time.Second   // 5s
 const maxReadingTime = 2 * time.Hour      // prevents long times from forgetting to click done
 const maxClockOffset = 5 * time.Minute    // diff devices can have slightly (marginally) diff times
 const tokenExpiry = 30 * (24 * time.Hour) // 30 days
+const authCodeExpiry = time.Minute
+const pairRateLimit = time.Second // 1 pair attempt per sec, across everyone
+const pairBurst = 5               // lets a few through at once (ex. retyping a typo)
 const maxDeviceNameLength = 30
 
 type youtubeOEmbed struct {
@@ -49,6 +54,11 @@ type newDeviceRequest struct {
 
 type newDeviceResponse struct {
 	Token string `json:"token"`
+}
+
+type pairDeviceRequest struct {
+	Code string `json:"code"`
+	Name string `json:"name"`
 }
 
 type Link struct {
@@ -95,6 +105,19 @@ type Device struct {
 	CreatedAt time.Time  `json:"createdAt"`
 	ExpiresAt time.Time  `json:"expiresAt"`
 	RevokedAt *time.Time `json:"revokedAt"`
+}
+
+type AuthCode struct {
+	Code      string     `gorm:"uniqueIndex"`
+	UserID    uint       `gorm:"index" json:"-"`
+	CreatedAt time.Time  `json:"createdAt"`
+	ExpiresAt time.Time  `json:"expiresAt"`
+	UsedAt    *time.Time `json:"usedAt"`
+}
+
+type authCodeResponse struct {
+	AuthCode  string    `json:"authCode"`
+	ExpiresAt time.Time `json:"expiresAt"`
 }
 
 type eventRequest struct {
@@ -731,6 +754,22 @@ func hashToken(token string) string {
 	return hex.EncodeToString(hashedToken[:])
 }
 
+// raw token (sent to the device once) + hash (stored in the db)
+func generateToken() (string, string) {
+	tokenBytes := make([]byte, 32)
+	rand.Read(tokenBytes)
+	token := hex.EncodeToString(tokenBytes)
+	return token, hashToken(token)
+}
+
+func validateDeviceName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > maxDeviceNameLength {
+		return "", fmt.Errorf("device name must be 1-%d characters", maxDeviceNameLength)
+	}
+	return name, nil
+}
+
 func createNewUserAndDevice(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
@@ -744,19 +783,15 @@ func createNewUserAndDevice(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 			return
 		}
 
-		name := strings.TrimSpace(req.Name)
-		if name == "" || utf8.RuneCountInString(name) > maxDeviceNameLength {
+		name, err := validateDeviceName(req.Name)
+		if err != nil {
 			logger.Error("invalid device name",
-				"name_length", utf8.RuneCountInString(name))
-			http.Error(w, fmt.Sprintf("device name must be 1-%d characters", maxDeviceNameLength), http.StatusBadRequest)
+				"error", err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
-		// make the token
-		tokenBytes := make([]byte, 32)
-		rand.Read(tokenBytes)
-		token := hex.EncodeToString(tokenBytes)
-		hashedToken := hashToken(token)
+		token, hashedToken := generateToken()
 
 		// one transaction so u dont get 1 user + 0 devices (half finished transaction)
 		var device Device
@@ -788,6 +823,151 @@ func createNewUserAndDevice(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		}
 
 		logger.Info("device created",
+			"device_id", device.ID,
+			"user_id", device.UserID)
+
+		resp := newDeviceResponse{Token: token}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(resp)
+	}
+}
+
+func generateAuthCode(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := userIDFromCtx(r)
+		if !ok {
+			logger.Error("missing user id in context")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+		if err != nil {
+			logger.Error("could not generate auth code",
+				"error", err)
+			http.Error(w, "could not generate auth code", http.StatusInternalServerError)
+			return
+		}
+		// %06d = pad the left side with 0s up to 6 digits in decimal format
+		code := fmt.Sprintf("%06d", n.Int64())
+
+		now := time.Now()
+		// same time saved in the db and sent back, so the frontend countdown matches the server
+		expiresAt := now.Add(authCodeExpiry)
+
+		err = db.Transaction(func(tx *gorm.DB) error {
+			// clear curr user's old codes + anyone's expired codes (frees up unique slots)
+			result := tx.Where("user_id = ? OR expires_at < ?", userID, now).Delete(&AuthCode{})
+			if result.Error != nil {
+				return fmt.Errorf("could not delete old auth codes: %w", result.Error)
+			}
+
+			authCode := AuthCode{
+				Code:      code,
+				UserID:    userID,
+				ExpiresAt: expiresAt,
+			}
+			result = tx.Create(&authCode)
+			if result.Error != nil {
+				return fmt.Errorf("could not save auth code: %w", result.Error)
+			}
+
+			return nil
+		})
+		if err != nil {
+			logger.Error("could not create auth code",
+				"user_id", userID,
+				"error", err)
+			http.Error(w, "could not create auth code, try again", http.StatusInternalServerError)
+			return
+		}
+
+		logger.Info("auth code created",
+			"user_id", userID)
+
+		resp := authCodeResponse{
+			AuthCode:  code,
+			ExpiresAt: expiresAt,
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(resp)
+	}
+}
+
+func createDeviceFromAuthCode(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
+
+		var req pairDeviceRequest
+		err := json.NewDecoder(r.Body).Decode(&req)
+		if err != nil {
+			logger.Error("could not parse pair device body",
+				"error", err)
+			http.Error(w, "could not parse pair device body", http.StatusBadRequest)
+			return
+		}
+
+		name, err := validateDeviceName(req.Name)
+		if err != nil {
+			logger.Error("invalid device name",
+				"error", err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		code := strings.TrimSpace(req.Code)
+
+		token, hashedToken := generateToken()
+
+		now := time.Now()
+
+		var device Device
+		err = db.Transaction(func(tx *gorm.DB) error {
+			// lock the row (select ... for update) so 2 devices sending the same code at once cant both use it
+			var authCode AuthCode
+			result := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("code = ? AND used_at IS NULL AND expires_at > ?", code, now).
+				First(&authCode)
+			if result.Error != nil {
+				return fmt.Errorf("could not find auth code: %w", result.Error)
+			}
+
+			result = tx.Model(&AuthCode{}).Where("code = ?", code).
+				Update("used_at", now)
+			if result.Error != nil {
+				return fmt.Errorf("could not mark auth code used: %w", result.Error)
+			}
+
+			device = Device{
+				UserID:    authCode.UserID,
+				Name:      name,
+				TokenHash: hashedToken,
+				ExpiresAt: now.Add(tokenExpiry),
+			}
+			result = tx.Create(&device)
+			if result.Error != nil {
+				return fmt.Errorf("could not create device: %w", result.Error)
+			}
+
+			return nil
+		})
+
+		// 401 across all wrong/expired/etc codes to prevent leaking info
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			logger.Warn("invalid, expired, or used auth code")
+			http.Error(w, "invalid or expired code", http.StatusUnauthorized)
+			return
+		} else if err != nil {
+			logger.Error("could not pair device",
+				"error", err)
+			http.Error(w, "could not pair device", http.StatusInternalServerError)
+			return
+		}
+
+		logger.Info("device paired",
 			"device_id", device.ID,
 			"user_id", device.UserID)
 
@@ -839,8 +1019,12 @@ func main() {
 	http.HandleFunc("GET /api/pick", requireAuth(db, logger, pickLink(db, logger))) // takes the ?minutes=X param
 	http.HandleFunc("POST /api/events", requireAuth(db, logger, saveEvents(db, logger)))
 	http.HandleFunc("POST /api/devices", createNewUserAndDevice(db, logger)) // body: {"name": "..."}
+	http.HandleFunc("POST /api/auth-codes", requireAuth(db, logger, generateAuthCode(db, logger)))
 
-	err = db.AutoMigrate(&Link{}, &ReadEvent{}, &User{}, &Device{})
+	pairLimiter := rate.NewLimiter(rate.Every(pairRateLimit), pairBurst)
+	http.HandleFunc("POST /api/devices/pair", rateLimit(pairLimiter, createDeviceFromAuthCode(db, logger))) // body: {"code": "...", "name": "..."}
+
+	err = db.AutoMigrate(&Link{}, &ReadEvent{}, &User{}, &Device{}, &AuthCode{})
 	if err != nil {
 		logger.Error("db migration failed",
 			"error", err)

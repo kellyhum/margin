@@ -10,12 +10,15 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/joho/godotenv"
+	"golang.org/x/time/rate"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
@@ -44,7 +47,7 @@ func openTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("could not open test db: %v", err)
 	}
 
-	err = db.AutoMigrate(&Link{}, &ReadEvent{}, &User{}, &Device{})
+	err = db.AutoMigrate(&Link{}, &ReadEvent{}, &User{}, &Device{}, &AuthCode{})
 	if err != nil {
 		t.Fatalf("could not migrate test db: %v", err)
 	}
@@ -59,7 +62,7 @@ func newTestDB(t *testing.T) *gorm.DB {
 		testDB = openTestDB(t)
 	}
 
-	result := testDB.Exec("TRUNCATE links, read_events, users, devices RESTART IDENTITY")
+	result := testDB.Exec("TRUNCATE links, read_events, users, devices, auth_codes RESTART IDENTITY")
 	if result.Error != nil {
 		t.Fatalf("could not empty test db: %v", result.Error)
 	}
@@ -1162,6 +1165,64 @@ func TestHashToken(t *testing.T) {
 	}
 }
 
+func TestGenerateToken(t *testing.T) {
+	token, hashedToken := generateToken()
+
+	tokenBytes, err := hex.DecodeString(token)
+	if err != nil {
+		t.Fatalf("token %q is not hex: %v", token, err)
+	}
+	if len(tokenBytes) != 32 {
+		t.Errorf("token is %d bytes, want 32", len(tokenBytes))
+	}
+
+	if hashedToken != hashToken(token) {
+		t.Errorf("hashedToken = %q, want hashToken(token) = %q", hashedToken, hashToken(token))
+	}
+
+	otherToken, _ := generateToken()
+	if token == otherToken {
+		t.Errorf("generateToken gave the same token twice: %q", token)
+	}
+}
+
+func TestValidateDeviceName(t *testing.T) {
+	testCases := []struct {
+		name     string
+		input    string
+		wantName string
+		wantErr  bool
+	}{
+		{name: "plain name", input: "My laptop", wantName: "My laptop"},
+		{name: "trims spaces", input: "  My laptop  ", wantName: "My laptop"},
+		{name: "max length", input: strings.Repeat("a", maxDeviceNameLength), wantName: strings.Repeat("a", maxDeviceNameLength)},
+		{name: "multi-byte characters count once each", input: strings.Repeat("é", maxDeviceNameLength), wantName: strings.Repeat("é", maxDeviceNameLength)},
+		{name: "empty", input: "", wantErr: true},
+		{name: "only spaces", input: "   ", wantErr: true},
+		{name: "too long", input: strings.Repeat("a", maxDeviceNameLength+1), wantErr: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, err := validateDeviceName(testCase.input)
+
+			if testCase.wantErr {
+				if err == nil {
+					t.Errorf("validateDeviceName(%q) = %q, want an error", testCase.input, got)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("validateDeviceName(%q) gave error: %v", testCase.input, err)
+			}
+			if got != testCase.wantName {
+				t.Errorf("validateDeviceName(%q) = %q, want %q", testCase.input, got, testCase.wantName)
+			}
+		})
+	}
+}
+
 func TestCreateNewUserAndDeviceRejectsBadInput(t *testing.T) {
 	testCases := []struct {
 		name string
@@ -1343,6 +1404,7 @@ func TestHandlersRejectRequestsWithoutUser(t *testing.T) {
 		{name: "lookup link", handler: lookupLink(db, logger), method: http.MethodGet, path: "/api/links/lookup?url=" + url.QueryEscape("https://example.com/a")},
 		{name: "pick link", handler: pickLink(db, logger), method: http.MethodGet, path: "/api/pick?minutes=10"},
 		{name: "save events", handler: saveEvents(db, logger), method: http.MethodPost, path: "/api/events", body: `[{"id": "event-1", "linkId": 1, "type": "started", "occurredAt": "2026-12-07T09:00:00Z"}]`},
+		{name: "generate auth code", handler: generateAuthCode(db, logger), method: http.MethodPost, path: "/api/auth-codes"},
 	}
 
 	for _, testCase := range testCases {
@@ -1747,4 +1809,480 @@ func TestRequireAuthDoesNotExtendRejectedTokens(t *testing.T) {
 	if !expiredAfter.ExpiresAt.Equal(expiredBefore.ExpiresAt) {
 		t.Errorf("expired device ExpiresAt changed from %v to %v", expiredBefore.ExpiresAt, expiredAfter.ExpiresAt)
 	}
+}
+
+// auth code tests
+
+func countAuthCodes(t *testing.T, db *gorm.DB) int64 {
+	t.Helper()
+
+	var count int64
+
+	result := db.Model(&AuthCode{}).Count(&count)
+	if result.Error != nil {
+		t.Fatalf("could not count auth codes: %v", result.Error)
+	}
+
+	return count
+}
+
+func loadAuthCode(t *testing.T, db *gorm.DB, code string) AuthCode {
+	t.Helper()
+
+	var authCode AuthCode
+
+	result := db.Where("code = ?", code).First(&authCode)
+	if result.Error != nil {
+		t.Fatalf("could not load auth code %q: %v", code, result.Error)
+	}
+
+	return authCode
+}
+
+func createTestAuthCode(t *testing.T, db *gorm.DB, code string, userID uint, expiresAt time.Time, usedAt *time.Time) {
+	t.Helper()
+
+	authCode := AuthCode{
+		Code:      code,
+		UserID:    userID,
+		ExpiresAt: expiresAt,
+		UsedAt:    usedAt,
+	}
+	result := db.Create(&authCode)
+	if result.Error != nil {
+		t.Fatalf("could not create test auth code %q: %v", code, result.Error)
+	}
+}
+
+func decodeAuthCodeResponse(t *testing.T, recorder *httptest.ResponseRecorder) authCodeResponse {
+	t.Helper()
+
+	var response authCodeResponse
+
+	err := json.NewDecoder(recorder.Body).Decode(&response)
+	if err != nil {
+		t.Fatalf("could not decode auth code response: %v", err)
+	}
+
+	return response
+}
+
+// finds the device that logs in with this token
+func loadDeviceByToken(t *testing.T, db *gorm.DB, token string) Device {
+	t.Helper()
+
+	var device Device
+
+	result := db.Where("token_hash = ?", hashToken(token)).First(&device)
+	if result.Error != nil {
+		t.Fatalf("could not load device by token: %v", result.Error)
+	}
+
+	return device
+}
+
+func TestGenerateAuthCode(t *testing.T) {
+	db := newTestDB(t)
+
+	handler := generateAuthCode(db, newTestLogger())
+	before := time.Now()
+	recorder := sendRequest(handler, http.MethodPost, "/api/auth-codes", "")
+
+	checkStatus(t, recorder, http.StatusCreated)
+
+	contentType := recorder.Header().Get("Content-Type")
+	if contentType != "application/json" {
+		t.Errorf("Content-Type = %q, want %q", contentType, "application/json")
+	}
+
+	response := decodeAuthCodeResponse(t, recorder)
+
+	if !regexp.MustCompile(`^[0-9]{6}$`).MatchString(response.AuthCode) {
+		t.Errorf("AuthCode = %q, want 6 digits", response.AuthCode)
+	}
+
+	wantExpiresAt := before.Add(authCodeExpiry)
+	if response.ExpiresAt.Before(wantExpiresAt.Add(-5*time.Second)) || response.ExpiresAt.After(wantExpiresAt.Add(5*time.Second)) {
+		t.Errorf("response ExpiresAt = %v, want about %v", response.ExpiresAt, wantExpiresAt)
+	}
+
+	count := countAuthCodes(t, db)
+	if count != 1 {
+		t.Fatalf("saved %d auth codes, want 1", count)
+	}
+
+	authCode := loadAuthCode(t, db, response.AuthCode)
+
+	if authCode.UserID != testUserID {
+		t.Errorf("authCode.UserID = %d, want %d", authCode.UserID, testUserID)
+	}
+
+	// the db keeps less precision than go, so allow a tiny difference
+	diff := authCode.ExpiresAt.Sub(response.ExpiresAt)
+	if diff < -time.Millisecond || diff > time.Millisecond {
+		t.Errorf("saved ExpiresAt = %v, response ExpiresAt = %v, want the same time", authCode.ExpiresAt, response.ExpiresAt)
+	}
+
+	if authCode.UsedAt != nil {
+		t.Errorf("authCode.UsedAt = %v, want nil", *authCode.UsedAt)
+	}
+}
+
+func TestGenerateAuthCodeReplacesOldCode(t *testing.T) {
+	db := newTestDB(t)
+
+	handler := generateAuthCode(db, newTestLogger())
+
+	firstRecorder := sendRequest(handler, http.MethodPost, "/api/auth-codes", "")
+	checkStatus(t, firstRecorder, http.StatusCreated)
+
+	secondRecorder := sendRequest(handler, http.MethodPost, "/api/auth-codes", "")
+	checkStatus(t, secondRecorder, http.StatusCreated)
+	secondResponse := decodeAuthCodeResponse(t, secondRecorder)
+
+	// only the newest code is left, so the first one can't be used anymore
+	count := countAuthCodes(t, db)
+	if count != 1 {
+		t.Fatalf("saved %d auth codes, want 1", count)
+	}
+
+	authCode := loadAuthCode(t, db, secondResponse.AuthCode)
+	if authCode.UserID != testUserID {
+		t.Errorf("authCode.UserID = %d, want %d", authCode.UserID, testUserID)
+	}
+}
+
+func TestGenerateAuthCodeClearsExpiredCodes(t *testing.T) {
+	db := newTestDB(t)
+
+	// another user's codes. not 6 digits, so the random code can never collide with them
+	createTestAuthCode(t, db, "expired", otherUserID, time.Now().Add(-time.Minute), nil)
+	createTestAuthCode(t, db, "live", otherUserID, time.Now().Add(time.Minute), nil)
+
+	handler := generateAuthCode(db, newTestLogger())
+	recorder := sendRequest(handler, http.MethodPost, "/api/auth-codes", "")
+	checkStatus(t, recorder, http.StatusCreated)
+
+	var expiredCount int64
+	result := db.Model(&AuthCode{}).Where("code = ?", "expired").Count(&expiredCount)
+	if result.Error != nil {
+		t.Fatalf("could not count expired codes: %v", result.Error)
+	}
+	if expiredCount != 0 {
+		t.Errorf("the other user's expired code is still saved, want it deleted")
+	}
+
+	// fails the test if it was deleted
+	loadAuthCode(t, db, "live")
+
+	count := countAuthCodes(t, db)
+	if count != 2 {
+		t.Errorf("saved %d auth codes, want 2 (the other user's live code + the new one)", count)
+	}
+}
+
+func TestCreateDeviceFromAuthCode(t *testing.T) {
+	db := newTestDB(t)
+
+	// a second user first, so the new device can't land on the right user by accident
+	createTestDevice(t, db, "someone-elses-token", time.Now().Add(24*time.Hour), nil)
+	existingDevice := createTestDevice(t, db, "existing-token", time.Now().Add(24*time.Hour), nil)
+	createTestAuthCode(t, db, "123456", existingDevice.UserID, time.Now().Add(authCodeExpiry), nil)
+
+	handler := createDeviceFromAuthCode(db, newTestLogger())
+	before := time.Now()
+	recorder := sendRequestWithoutUser(handler, http.MethodPost, "/api/devices/pair", `{"code": " 123456 ", "name": "  My phone  "}`)
+
+	checkStatus(t, recorder, http.StatusCreated)
+
+	contentType := recorder.Header().Get("Content-Type")
+	if contentType != "application/json" {
+		t.Errorf("Content-Type = %q, want %q", contentType, "application/json")
+	}
+
+	response := decodeDeviceResponse(t, recorder)
+
+	tokenBytes, err := hex.DecodeString(response.Token)
+	if err != nil {
+		t.Fatalf("token %q is not hex: %v", response.Token, err)
+	}
+	if len(tokenBytes) != 32 {
+		t.Errorf("token is %d bytes, want 32", len(tokenBytes))
+	}
+
+	// joins the existing user instead of making a new one
+	userCount := countUsers(t, db)
+	if userCount != 2 {
+		t.Errorf("saved %d users, want 2 (no new user)", userCount)
+	}
+
+	deviceCount := countDevices(t, db)
+	if deviceCount != 3 {
+		t.Fatalf("saved %d devices, want 3", deviceCount)
+	}
+
+	// also checks the token was saved hashed
+	device := loadDeviceByToken(t, db, response.Token)
+
+	if device.UserID != existingDevice.UserID {
+		t.Errorf("device.UserID = %d, want %d", device.UserID, existingDevice.UserID)
+	}
+
+	if device.Name != "My phone" {
+		t.Errorf("device.Name = %q, want %q", device.Name, "My phone")
+	}
+
+	wantExpiresAt := before.Add(tokenExpiry)
+	if device.ExpiresAt.Before(wantExpiresAt.Add(-time.Minute)) || device.ExpiresAt.After(wantExpiresAt.Add(time.Minute)) {
+		t.Errorf("device.ExpiresAt = %v, want about %v", device.ExpiresAt, wantExpiresAt)
+	}
+
+	if device.RevokedAt != nil {
+		t.Errorf("device.RevokedAt = %v, want nil", *device.RevokedAt)
+	}
+
+	authCode := loadAuthCode(t, db, "123456")
+	if authCode.UsedAt == nil {
+		t.Errorf("authCode.UsedAt = nil, want a time")
+	}
+}
+
+func TestCreateDeviceFromAuthCodeTokenPassesAuth(t *testing.T) {
+	db := newTestDB(t)
+
+	existingDevice := createTestDevice(t, db, "existing-token", time.Now().Add(24*time.Hour), nil)
+	createTestAuthCode(t, db, "123456", existingDevice.UserID, time.Now().Add(authCodeExpiry), nil)
+
+	pairHandler := createDeviceFromAuthCode(db, newTestLogger())
+	recorder := sendRequestWithoutUser(pairHandler, http.MethodPost, "/api/devices/pair", `{"code": "123456", "name": "My phone"}`)
+	checkStatus(t, recorder, http.StatusCreated)
+	response := decodeDeviceResponse(t, recorder)
+
+	capture := &authCapture{}
+	authHandler := requireAuth(db, newTestLogger(), newCaptureHandler(capture))
+	checkStatus(t, sendAuthRequest(authHandler, "Bearer "+response.Token), http.StatusOK)
+
+	if !capture.called {
+		t.Fatalf("next handler was not called")
+	}
+	if !capture.userOK || capture.userID != existingDevice.UserID {
+		t.Errorf("user id in context = %d (found %v), want %d", capture.userID, capture.userOK, existingDevice.UserID)
+	}
+	if !capture.deviceOK || capture.deviceID == existingDevice.ID {
+		t.Errorf("device id in context = %d (found %v), want the new device, not %d", capture.deviceID, capture.deviceOK, existingDevice.ID)
+	}
+}
+
+// the code from generateAuthCode works in createDeviceFromAuthCode, for the user who made it
+func TestGeneratedAuthCodeCanPairDevice(t *testing.T) {
+	db := newTestDB(t)
+	logger := newTestLogger()
+
+	createTestDevice(t, db, "someone-elses-token", time.Now().Add(24*time.Hour), nil)
+	existingDevice := createTestDevice(t, db, "existing-token", time.Now().Add(24*time.Hour), nil)
+
+	codeRecorder := sendRequestAs(generateAuthCode(db, logger), existingDevice.UserID, existingDevice.ID, http.MethodPost, "/api/auth-codes", "")
+	checkStatus(t, codeRecorder, http.StatusCreated)
+	codeResponse := decodeAuthCodeResponse(t, codeRecorder)
+
+	body := `{"code": "` + codeResponse.AuthCode + `", "name": "My phone"}`
+	pairRecorder := sendRequestWithoutUser(createDeviceFromAuthCode(db, logger), http.MethodPost, "/api/devices/pair", body)
+	checkStatus(t, pairRecorder, http.StatusCreated)
+	pairResponse := decodeDeviceResponse(t, pairRecorder)
+
+	device := loadDeviceByToken(t, db, pairResponse.Token)
+	if device.UserID != existingDevice.UserID {
+		t.Errorf("device.UserID = %d, want %d", device.UserID, existingDevice.UserID)
+	}
+}
+
+func TestCreateDeviceFromAuthCodeRejectsBadCodes(t *testing.T) {
+	testCases := []struct {
+		name string
+		body string
+	}{
+		{name: "wrong code", body: `{"code": "999999", "name": "My phone"}`},
+		{name: "expired code", body: `{"code": "222222", "name": "My phone"}`},
+		{name: "already used code", body: `{"code": "333333", "name": "My phone"}`},
+		{name: "empty code", body: `{"code": "", "name": "My phone"}`},
+		{name: "missing code", body: `{"name": "My phone"}`},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			db := newTestDB(t)
+
+			existingDevice := createTestDevice(t, db, "existing-token", time.Now().Add(24*time.Hour), nil)
+			usedAt := time.Now().Add(-30 * time.Second)
+			createTestAuthCode(t, db, "123456", existingDevice.UserID, time.Now().Add(authCodeExpiry), nil)
+			createTestAuthCode(t, db, "222222", existingDevice.UserID, time.Now().Add(-time.Second), nil)
+			createTestAuthCode(t, db, "333333", existingDevice.UserID, time.Now().Add(authCodeExpiry), &usedAt)
+
+			handler := createDeviceFromAuthCode(db, newTestLogger())
+			recorder := sendRequestWithoutUser(handler, http.MethodPost, "/api/devices/pair", testCase.body)
+
+			checkStatus(t, recorder, http.StatusUnauthorized)
+
+			deviceCount := countDevices(t, db)
+			if deviceCount != 1 {
+				t.Errorf("saved %d devices, want 1 (only the existing one)", deviceCount)
+			}
+
+			// a bad guess doesn't use up the real code
+			liveCode := loadAuthCode(t, db, "123456")
+			if liveCode.UsedAt != nil {
+				t.Errorf("live code UsedAt = %v, want nil", *liveCode.UsedAt)
+			}
+		})
+	}
+}
+
+func TestCreateDeviceFromAuthCodeRejectsBadInput(t *testing.T) {
+	testCases := []struct {
+		name string
+		body string
+	}{
+		{name: "not json", body: "oops"},
+		{name: "empty body", body: ""},
+		{name: "missing name", body: `{"code": "123456"}`},
+		{name: "empty name", body: `{"code": "123456", "name": ""}`},
+		{name: "only spaces", body: `{"code": "123456", "name": "   "}`},
+		{name: "name too long", body: `{"code": "123456", "name": "` + strings.Repeat("a", maxDeviceNameLength+1) + `"}`},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			db := newTestDB(t)
+
+			existingDevice := createTestDevice(t, db, "existing-token", time.Now().Add(24*time.Hour), nil)
+			createTestAuthCode(t, db, "123456", existingDevice.UserID, time.Now().Add(authCodeExpiry), nil)
+
+			handler := createDeviceFromAuthCode(db, newTestLogger())
+			recorder := sendRequestWithoutUser(handler, http.MethodPost, "/api/devices/pair", testCase.body)
+
+			checkStatus(t, recorder, http.StatusBadRequest)
+
+			deviceCount := countDevices(t, db)
+			if deviceCount != 1 {
+				t.Errorf("saved %d devices, want 1 (only the existing one)", deviceCount)
+			}
+
+			// bad input doesn't use up the code, so they can fix it and try again
+			authCode := loadAuthCode(t, db, "123456")
+			if authCode.UsedAt != nil {
+				t.Errorf("authCode.UsedAt = %v, want nil", *authCode.UsedAt)
+			}
+		})
+	}
+}
+
+func TestCreateDeviceFromAuthCodeOnlyWorksOnce(t *testing.T) {
+	db := newTestDB(t)
+
+	existingDevice := createTestDevice(t, db, "existing-token", time.Now().Add(24*time.Hour), nil)
+	createTestAuthCode(t, db, "123456", existingDevice.UserID, time.Now().Add(authCodeExpiry), nil)
+
+	handler := createDeviceFromAuthCode(db, newTestLogger())
+	body := `{"code": "123456", "name": "My phone"}`
+
+	checkStatus(t, sendRequestWithoutUser(handler, http.MethodPost, "/api/devices/pair", body), http.StatusCreated)
+	checkStatus(t, sendRequestWithoutUser(handler, http.MethodPost, "/api/devices/pair", body), http.StatusUnauthorized)
+
+	deviceCount := countDevices(t, db)
+	if deviceCount != 2 {
+		t.Errorf("saved %d devices, want 2 (the existing one + 1 new)", deviceCount)
+	}
+}
+
+// the row lock means only 1 of several devices sending the same code at the same time gets in
+func TestCreateDeviceFromAuthCodeSameCodeAtOnce(t *testing.T) {
+	db := newTestDB(t)
+
+	existingDevice := createTestDevice(t, db, "existing-token", time.Now().Add(24*time.Hour), nil)
+	createTestAuthCode(t, db, "123456", existingDevice.UserID, time.Now().Add(authCodeExpiry), nil)
+
+	handler := createDeviceFromAuthCode(db, newTestLogger())
+
+	const numRequests = 10
+	statuses := make([]int, numRequests)
+
+	// every goroutine waits on start, so they all send at the same time
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < numRequests; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			recorder := sendRequestWithoutUser(handler, http.MethodPost, "/api/devices/pair", `{"code": "123456", "name": "My phone"}`)
+			statuses[i] = recorder.Code
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	created := 0
+	for _, status := range statuses {
+		if status == http.StatusCreated {
+			created++
+		} else if status != http.StatusUnauthorized {
+			t.Errorf("status = %d, want %d or %d", status, http.StatusCreated, http.StatusUnauthorized)
+		}
+	}
+	if created != 1 {
+		t.Errorf("%d requests got a device, want 1", created)
+	}
+
+	deviceCount := countDevices(t, db)
+	if deviceCount != 2 {
+		t.Errorf("saved %d devices, want 2 (the existing one + 1 new)", deviceCount)
+	}
+}
+
+// rateLimit tests
+
+func sendRequestFromIP(handler http.HandlerFunc, ip string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "/api/devices/pair", nil)
+	request.RemoteAddr = ip + ":1234"
+
+	recorder := httptest.NewRecorder()
+	handler(recorder, request)
+
+	return recorder
+}
+
+func TestRateLimitBlocksAfterBurst(t *testing.T) {
+	// refills once an hour, so nothing refills during the test
+	limiter := rate.NewLimiter(rate.Every(time.Hour), 3)
+
+	calls := 0
+	handler := rateLimit(limiter, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusCreated)
+	})
+
+	wantStatuses := []int{http.StatusCreated, http.StatusCreated, http.StatusCreated, http.StatusTooManyRequests, http.StatusTooManyRequests}
+	for i, wantStatus := range wantStatuses {
+		recorder := sendRequestFromIP(handler, "203.0.113.1")
+		if recorder.Code != wantStatus {
+			t.Errorf("request %d: status = %d, want %d", i+1, recorder.Code, wantStatus)
+		}
+	}
+
+	if calls != 3 {
+		t.Errorf("next handler called %d times, want 3", calls)
+	}
+}
+
+// one limiter for everyone, so switching ips doesn't get more tries
+func TestRateLimitSharedAcrossIPs(t *testing.T) {
+	limiter := rate.NewLimiter(rate.Every(time.Hour), 2)
+
+	handler := rateLimit(limiter, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+	})
+
+	checkStatus(t, sendRequestFromIP(handler, "203.0.113.1"), http.StatusCreated)
+	checkStatus(t, sendRequestFromIP(handler, "203.0.113.2"), http.StatusCreated)
+	checkStatus(t, sendRequestFromIP(handler, "203.0.113.3"), http.StatusTooManyRequests)
 }
