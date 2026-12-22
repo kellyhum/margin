@@ -107,16 +107,17 @@ type Device struct {
 	RevokedAt *time.Time `json:"revokedAt"`
 }
 
-type PairingCode struct {
-	Code string `gorm:"uniqueIndex"`
-	UserID uint `gorm:"index" json:"-"`
+type AuthCode struct {
+	Code      string     `gorm:"uniqueIndex"`
+	UserID    uint       `gorm:"index" json:"-"`
 	CreatedAt time.Time  `json:"createdAt"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	UsedAt *time.Time `json:"usedAt"`	
+	ExpiresAt time.Time  `json:"expiresAt"`
+	UsedAt    *time.Time `json:"usedAt"`
 }
 
-type pairingResponse struct {
-	AuthCode string `json:"authCode"`
+type authCodeResponse struct {
+	AuthCode  string    `json:"authCode"`
+	ExpiresAt time.Time `json:"expiresAt"`
 }
 
 type eventRequest struct {
@@ -852,19 +853,23 @@ func generateAuthCode(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		// %06d = pad the left side with 0s up to 6 digits in decimal format
 		code := fmt.Sprintf("%06d", n.Int64())
 
+		now := time.Now()
+		// same time saved in the db and sent back, so the frontend countdown matches the server
+		expiresAt := now.Add(authCodeExpiry)
+
 		err = db.Transaction(func(tx *gorm.DB) error {
 			// clear curr user's old codes + anyone's expired codes (frees up unique slots)
-			result := tx.Where("user_id = ? OR expires_at < ?", userID, time.Now()).Delete(&PairingCode{})
+			result := tx.Where("user_id = ? OR expires_at < ?", userID, now).Delete(&AuthCode{})
 			if result.Error != nil {
 				return fmt.Errorf("could not delete old auth codes: %w", result.Error)
 			}
 
-			pairingCode := PairingCode{
+			authCode := AuthCode{
 				Code:      code,
 				UserID:    userID,
-				ExpiresAt: time.Now().Add(authCodeExpiry),
+				ExpiresAt: expiresAt,
 			}
-			result = tx.Create(&pairingCode)
+			result = tx.Create(&authCode)
 			if result.Error != nil {
 				return fmt.Errorf("could not save auth code: %w", result.Error)
 			}
@@ -882,7 +887,10 @@ func generateAuthCode(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
 		logger.Info("auth code created",
 			"user_id", userID)
 
-		resp := pairingResponse{AuthCode: code}
+		resp := authCodeResponse{
+			AuthCode:  code,
+			ExpiresAt: expiresAt,
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
@@ -919,22 +927,22 @@ func createDeviceFromAuthCode(db *gorm.DB, logger *slog.Logger) http.HandlerFunc
 		var device Device
 		err = db.Transaction(func(tx *gorm.DB) error {
 			// lock the row (select ... for update) so 2 devices sending the same code at once cant both use it
-			var pairingCode PairingCode
+			var authCode AuthCode
 			result := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 				Where("code = ? AND used_at IS NULL AND expires_at > ?", code, now).
-				First(&pairingCode)
+				First(&authCode)
 			if result.Error != nil {
 				return fmt.Errorf("could not find auth code: %w", result.Error)
 			}
 
-			result = tx.Model(&PairingCode{}).Where("code = ?", code).
+			result = tx.Model(&AuthCode{}).Where("code = ?", code).
 				Update("used_at", now)
 			if result.Error != nil {
 				return fmt.Errorf("could not mark auth code used: %w", result.Error)
 			}
 
 			device = Device{
-				UserID:    pairingCode.UserID,
+				UserID:    authCode.UserID,
 				Name:      name,
 				TokenHash: hashedToken,
 				ExpiresAt: now.Add(tokenExpiry),
@@ -946,7 +954,7 @@ func createDeviceFromAuthCode(db *gorm.DB, logger *slog.Logger) http.HandlerFunc
 
 			return nil
 		})
-		
+
 		// 401 across all wrong/expired/etc codes to prevent leaking info
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			logger.Warn("invalid, expired, or used auth code")
@@ -1011,12 +1019,12 @@ func main() {
 	http.HandleFunc("GET /api/pick", requireAuth(db, logger, pickLink(db, logger))) // takes the ?minutes=X param
 	http.HandleFunc("POST /api/events", requireAuth(db, logger, saveEvents(db, logger)))
 	http.HandleFunc("POST /api/devices", createNewUserAndDevice(db, logger)) // body: {"name": "..."}
-	http.HandleFunc("POST /api/pairing-codes", requireAuth(db, logger, generateAuthCode(db, logger)))
-	
+	http.HandleFunc("POST /api/auth-codes", requireAuth(db, logger, generateAuthCode(db, logger)))
+
 	pairLimiter := rate.NewLimiter(rate.Every(pairRateLimit), pairBurst)
 	http.HandleFunc("POST /api/devices/pair", rateLimit(pairLimiter, createDeviceFromAuthCode(db, logger))) // body: {"code": "...", "name": "..."}
 
-	err = db.AutoMigrate(&Link{}, &ReadEvent{}, &User{}, &Device{}, &PairingCode{})
+	err = db.AutoMigrate(&Link{}, &ReadEvent{}, &User{}, &Device{}, &AuthCode{})
 	if err != nil {
 		logger.Error("db migration failed",
 			"error", err)
