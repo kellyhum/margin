@@ -1,4 +1,4 @@
-import type { EventType, Link, ReadEvent } from "./types";
+import type { Device, EventType, Link, ReadEvent } from "./types";
 import { clearToken, getToken } from "./token";
 
 // the website leaves VITE_API_URL unset, so calls stay "/api/..." and go through the Vite proxy.
@@ -6,6 +6,9 @@ import { clearToken, getToken } from "./token";
 const apiUrl = import.meta.env.VITE_API_URL ?? "";
 
 export type SaveResult = "saved" | "unreadable" | "duplicate";
+
+// lastDevice = the server won't remove your only device, since nobody could open the library again
+export type RemoveResult = "removed" | "lastDevice";
 
 type LookupResponse = {
     exists: boolean;
@@ -19,6 +22,11 @@ type NewDeviceResponse = {
 export type AuthCodeResponse = {
     authCode: string;
     expiresAt: string; // when the code stops working (the server's time)
+};
+
+export type DevicesResponse = {
+    currentDeviceId: string; // the device making the request (this one)
+    devices: Device[];
 };
 
 // fetch with this device's token attached
@@ -94,6 +102,31 @@ export async function pairDevice(code: string, name: string): Promise<string> {
 
     const body: NewDeviceResponse = await res.json();
     return body.token;
+}
+
+// every device on this library that can still log in, and which one is this device
+export async function fetchDevices(): Promise<DevicesResponse> {
+    const res = await authedFetch("/api/devices");
+    if (!res.ok) {
+        throw new Error(`GET /api/devices failed with ${res.status}`);
+    }
+
+    return res.json();
+}
+
+// removing your own device = signing out
+export async function removeDevice(id: string): Promise<RemoveResult> {
+    const res = await authedFetch(`/api/devices/${id}`, { method: "DELETE" });
+
+    // 409 = it's your last device
+    if (res.status === 409) {
+        return "lastDevice";
+    }
+    if (!res.ok) {
+        throw new Error(`DELETE /api/devices/${id} failed with ${res.status}`);
+    }
+
+    return "removed";
 }
 
 export async function fetchLinks(): Promise<Link[]> {
