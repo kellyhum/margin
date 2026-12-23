@@ -15,6 +15,22 @@ export async function getCurrentTab(): Promise<CurrentTab | null> {
     return { url: tab.url, title: tab.title || tab.url };
 }
 
+// same rules as normalizeLink in the backend, so the extension never sends a page the server would reject
 export function isSaveable(url: string): boolean {
-    return url.startsWith("http://") || url.startsWith("https://");
+    let parsedURL: URL;
+    try {
+        parsedURL = new URL(url);
+    } catch {
+        return false;
+    }
+
+    if (parsedURL.protocol !== "https:") {
+        return false;
+    }
+
+    if (!parsedURL.hostname.includes(".")) {
+        return false;
+    }
+
+    return true;
 }
