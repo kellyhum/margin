@@ -47,6 +47,11 @@ export async function createDevice(name: string): Promise<string> {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: name }),
     });
+
+    // 429 = the server limits how many new devices can start at once
+    if (res.status === 429) {
+        throw new Error("too many new devices right now, wait a minute");
+    }
     if (!res.ok) {
         throw new Error(`POST /api/devices failed with ${res.status}`);
     }
