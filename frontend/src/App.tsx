@@ -30,7 +30,7 @@ export default function App() {
 
         return () => {
             window.removeEventListener("online", backOnline);
-            document.removeEventListener("visibilitychange", backOnline);
+            document.removeEventListener("visibilitychange", backToTab);
             clearInterval(timer);
         };
     }, []);
