@@ -22,6 +22,8 @@ jobs:
                   require-lockfile: true
             - name: typecheck
               run: pnpm tsc -b
+            - name: lint
+              run: pnpm lint
             - name: formatting
               run: pnpm format:check
             - name: build
