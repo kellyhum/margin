@@ -1,7 +1,20 @@
 import { useEffect, useState } from "react";
-import { createAuthCode, type AuthCodeResponse } from "@margin/shared/lib/api";
+import {
+    createAuthCode,
+    fetchDevices,
+    fetchLinks,
+    removeDevice,
+    type AuthCodeResponse,
+} from "@margin/shared/lib/api";
+import type { Device, Link } from "@margin/shared/lib/types";
 import { getErrorMessage } from "@margin/shared/lib/errors";
+import { shortDate } from "@margin/shared/lib/format";
+import { clearOutbox, sendOutboxToServer } from "@margin/shared/lib/outbox";
+import { clearToken } from "@margin/shared/lib/token";
 import { Header } from "../components/Header";
+
+const lastDeviceMessage =
+    "this is your only device, so signing out would lock you out for good. add another device first, or export your links.";
 
 // ---------- helpers ----------
 
@@ -24,6 +37,69 @@ function getButtonLabel(
     return "get a code";
 }
 
+function sortDevices(devices: Device[]): Device[] {
+    const sorted = [...devices];
+
+    sorted.sort((a, b) => {
+        if (a.isCurrent) {
+            return -1;
+        }
+        if (b.isCurrent) {
+            return 1;
+        }
+        return a.createdAt.localeCompare(b.createdAt);
+    });
+
+    return sorted;
+}
+
+function withoutDevice(devices: Device[], deviceID: number): Device[] {
+    const remaining: Device[] = [];
+
+    for (const device of devices) {
+        if (device.id !== deviceID) {
+            remaining.push(device);
+        }
+    }
+
+    return remaining;
+}
+
+function getActionLabel(device: Device, isBusy: boolean): string {
+    if (device.isCurrent && isBusy) {
+        return "signing out…";
+    }
+    if (device.isCurrent) {
+        return "sign out";
+    }
+    if (isBusy) {
+        return "removing…";
+    }
+    return "remove";
+}
+
+function getExportFileName(): string {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, "0");
+    const day = String(now.getDate()).padStart(2, "0");
+
+    return `margin-links-${year}-${month}-${day}.json`;
+}
+
+function downloadAsJSON(links: Link[], fileName: string) {
+    const json = JSON.stringify(links, null, 4);
+    const blob = new Blob([json], { type: "application/json" });
+    const blobURL = URL.createObjectURL(blob);
+
+    const anchor = document.createElement("a");
+    anchor.href = blobURL;
+    anchor.download = fileName;
+    anchor.click();
+
+    setTimeout(() => URL.revokeObjectURL(blobURL), 0);
+}
+
 // ---------- page ----------
 
 export function Settings() {
@@ -37,6 +113,8 @@ export function Settings() {
                 </h1>
 
                 <AddDevice />
+                <Devices />
+                <ExportLinks />
             </main>
         </div>
     );
@@ -123,6 +201,209 @@ function AddDevice() {
                 onClick={getCode}
             >
                 {getButtonLabel(loading, authCode)}
+            </button>
+        </section>
+    );
+}
+
+// every device on this library. other devices can be removed, this one can sign out
+function Devices() {
+    const [devices, setDevices] = useState<Device[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [error, setError] = useState<string | null>(null);
+    const [busyID, setBusyID] = useState<number | null>(null); // the device a remove or sign out is running for
+
+    useEffect(() => {
+        async function load() {
+            try {
+                const data = await fetchDevices();
+                setDevices(sortDevices(data));
+            } catch (err) {
+                setError(`couldn't load devices: ${getErrorMessage(err)}`);
+            } finally {
+                setLoading(false);
+            }
+        }
+
+        load();
+    }, []);
+
+    async function remove(device: Device) {
+        const confirmed = window.confirm(
+            `remove "${device.name}"? it gets signed out and needs a new code to join again.`,
+        );
+        if (!confirmed) {
+            return;
+        }
+
+        setBusyID(device.id);
+        setError(null);
+
+        try {
+            const result = await removeDevice(device.id);
+            if (result === "lastDevice") {
+                setError(lastDeviceMessage);
+                return;
+            }
+
+            setDevices(withoutDevice(devices, device.id));
+        } catch (err) {
+            setError(`couldn't remove ${device.name}: ${getErrorMessage(err)}`);
+        } finally {
+            setBusyID(null);
+        }
+    }
+
+    async function signOut(device: Device) {
+        const confirmed = window.confirm(
+            "sign out of this device? you can join again later with a code from another device.",
+        );
+        if (!confirmed) {
+            return;
+        }
+
+        setBusyID(device.id);
+        setError(null);
+
+        try {
+            // send any reading events still waiting, they can't be sent once this device is signed out
+            await sendOutboxToServer();
+
+            const result = await removeDevice(device.id);
+            if (result === "lastDevice") {
+                setError(lastDeviceMessage);
+                setBusyID(null);
+                return;
+            }
+
+            clearOutbox();
+            // main.tsx sends you to /welcome once the token is cleared
+            await clearToken();
+        } catch (err) {
+            setError(`couldn't sign out: ${getErrorMessage(err)}`);
+            setBusyID(null);
+        }
+    }
+
+    function handleAction(device: Device) {
+        if (device.isCurrent) {
+            signOut(device);
+            return;
+        }
+
+        remove(device);
+    }
+
+    return (
+        <section className="mt-4 flex flex-col gap-3">
+            <h2 className="border-b border-line pb-1.5 font-mono text-xs font-normal text-muted">
+                your devices
+            </h2>
+            <p className="max-w-md text-row leading-relaxed text-ink/80">
+                removing a device signs it out. it needs a new code to join
+                again.
+            </p>
+
+            {loading && (
+                <p className="font-mono text-xs text-muted">loading…</p>
+            )}
+
+            {error && <p className="font-mono text-xs text-muted">{error}</p>}
+
+            {devices.length > 0 && (
+                <div className="flex flex-col">
+                    {devices.map((device) => (
+                        <DeviceRow
+                            key={device.id}
+                            device={device}
+                            isBusy={busyID === device.id}
+                            disabled={busyID !== null}
+                            onAction={() => handleAction(device)}
+                        />
+                    ))}
+                </div>
+            )}
+        </section>
+    );
+}
+
+type DeviceRowProps = {
+    device: Device;
+    isBusy: boolean; // this row's remove or sign out is running
+    disabled: boolean; // any remove or sign out is running
+    onAction: () => void;
+};
+
+// name, "this device" tag and when it was added on the left; remove or sign out on the right
+function DeviceRow({ device, isBusy, disabled, onAction }: DeviceRowProps) {
+    return (
+        <div className="-mx-2 flex items-baseline justify-between gap-4 rounded-md px-2 py-1.5">
+            <span className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                <span className="text-row leading-snug">{device.name}</span>
+                {device.isCurrent && (
+                    <span className="rounded-md bg-accent/12 px-2 py-0.5 font-mono text-xs text-accent">
+                        this device
+                    </span>
+                )}
+                <span className="font-mono text-xs text-muted">
+                    added {shortDate(device.createdAt)}
+                </span>
+            </span>
+
+            <button
+                type="button"
+                className="cursor-pointer font-mono text-sm whitespace-nowrap text-muted hover:text-ink disabled:cursor-default disabled:opacity-60"
+                disabled={disabled}
+                onClick={onAction}
+            >
+                {getActionLabel(device, isBusy)}
+            </button>
+        </div>
+    );
+}
+
+// downloads every saved link, so there's a copy outside margin
+function ExportLinks() {
+    const [exporting, setExporting] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    async function exportLinks() {
+        setExporting(true);
+        setError(null);
+
+        try {
+            const links = await fetchLinks();
+            downloadAsJSON(links, getExportFileName());
+        } catch (err) {
+            setError(getErrorMessage(err));
+        } finally {
+            setExporting(false);
+        }
+    }
+
+    return (
+        <section className="mt-4 flex flex-col gap-3">
+            <h2 className="border-b border-line pb-1.5 font-mono text-xs font-normal text-muted">
+                export
+            </h2>
+            <p className="max-w-md text-row leading-relaxed text-ink/80">
+                download every saved link, with your reading progress, as a json
+                file.
+            </p>
+
+            {error && (
+                <p className="font-mono text-xs text-muted">
+                    couldn't export: {error}
+                </p>
+            )}
+
+            <button
+                type="button"
+                className="w-fit cursor-pointer rounded-md bg-accent px-3.5 py-1 font-mono text-sm text-white hover:bg-accent/90 disabled:cursor-default disabled:opacity-60"
+                disabled={exporting}
+                onClick={exportLinks}
+            >
+                {exporting ? "exporting…" : "export links"}
             </button>
         </section>
     );

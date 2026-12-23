@@ -13,6 +13,13 @@ export type Link = {
 
 export type EventType = "started" | "skipped" | "finished";
 
+export type Device = {
+    id: number;
+    name: string;
+    createdAt: string;
+    isCurrent: boolean; // true = the device making the request (this one)
+};
+
 // keys match the json tags on eventRequest in the backend
 export type ReadEvent = {
     id: string;
