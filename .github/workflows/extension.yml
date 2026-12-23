@@ -1,0 +1,34 @@
+name: extension
+on:
+    pull_request:
+    push:
+        branches:
+            - main
+jobs:
+    extension:
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: extension
+        steps:
+            - name: clone repo
+              uses: actions/checkout@v7
+            - name: install pnpm and node
+              uses: pnpm/setup@v3
+              with:
+                  working-directory: .
+                  cache: true
+                  runtime: node@26
+                  require-lockfile: true
+            - name: typecheck
+              run: pnpm tsc -b
+            - name: lint
+              run: pnpm lint
+            - name: formatting
+              run: pnpm format:check
+            # shared/ is used by both the website and the extension, but neither checks its formatting
+            - name: shared formatting
+              working-directory: shared
+              run: pnpm format:check
+            - name: build
+              run: pnpm build

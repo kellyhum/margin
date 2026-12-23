@@ -36,8 +36,10 @@ const maxReadingTime = 2 * time.Hour      // prevents long times from forgetting
 const maxClockOffset = 5 * time.Minute    // diff devices can have slightly (marginally) diff times
 const tokenExpiry = 30 * (24 * time.Hour) // 30 days
 const authCodeExpiry = time.Minute
-const pairRateLimit = time.Second // 1 pair attempt per sec, across everyone
-const pairBurst = 5               // lets a few through at once (ex. retyping a typo)
+const pairRateLimit = time.Second           // 1 pair attempt per sec, across everyone
+const pairBurst = 5                         // lets a few through at once (ex. retyping a typo)
+const newDeviceRateLimit = 10 * time.Second // 1 new user + device per 10 sec, across everyone
+const newDeviceBurst = 5                    // a few at once is fine (ex. setting up a laptop + the extension)
 const maxDeviceNameLength = 30
 
 type youtubeOEmbed struct {
@@ -1018,8 +1020,11 @@ func main() {
 	http.HandleFunc("GET /api/links/lookup", requireAuth(db, logger, lookupLink(db, logger)))
 	http.HandleFunc("GET /api/pick", requireAuth(db, logger, pickLink(db, logger))) // takes the ?minutes=X param
 	http.HandleFunc("POST /api/events", requireAuth(db, logger, saveEvents(db, logger)))
-	http.HandleFunc("POST /api/devices", createNewUserAndDevice(db, logger)) // body: {"name": "..."}
 	http.HandleFunc("POST /api/auth-codes", requireAuth(db, logger, generateAuthCode(db, logger)))
+
+	// separate limiters, so spamming one route doesn't block the other
+	newDeviceLimiter := rate.NewLimiter(rate.Every(newDeviceRateLimit), newDeviceBurst)
+	http.HandleFunc("POST /api/devices", rateLimit(newDeviceLimiter, createNewUserAndDevice(db, logger))) // body: {"name": "..."}
 
 	pairLimiter := rate.NewLimiter(rate.Every(pairRateLimit), pairBurst)
 	http.HandleFunc("POST /api/devices/pair", rateLimit(pairLimiter, createDeviceFromAuthCode(db, logger))) // body: {"code": "...", "name": "..."}
