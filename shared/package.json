@@ -2,6 +2,10 @@
     "name": "@margin/shared",
     "private": true,
     "type": "module",
+    "scripts": {
+        "format": "prettier --write .",
+        "format:check": "prettier --check ."
+    },
     "exports": {
         "./lib/*": "./src/lib/*.ts",
         "./components/*": "./src/components/*.tsx",
@@ -12,6 +16,7 @@
     },
     "devDependencies": {
         "@types/react": "^19.3.3",
+        "prettier": "^3.10.2",
         "react": "^19.3.1",
         "typescript": "~6.0.3",
         "vite": "^8.4.2"
