@@ -4,6 +4,7 @@ import { History } from "./pages/History";
 import { Pick } from "./pages/Pick";
 import { NotFound } from "./pages/NotFound";
 import { Welcome } from "./pages/Welcome";
+import { Settings } from "./pages/Settings";
 import { sendOutboxToServer } from "@margin/shared/lib/outbox";
 import { readLocalToken } from "@margin/shared/lib/token";
 
@@ -57,6 +58,10 @@ export default function App() {
 
     if (path === "/history") {
         return <History />;
+    }
+
+    if (path === "/settings") {
+        return <Settings />;
     }
 
     return <NotFound />;

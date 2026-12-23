@@ -216,7 +216,7 @@ function SaveArea({ tab, saveState, saveError, onSave }: ThisPageProps) {
     if (tab === null || !isSaveable(tab.url)) {
         return (
             <p className="font-mono text-xs text-muted">
-                can't save browser pages, only websites.
+                can't save this page, only https websites.
             </p>
         );
     }
