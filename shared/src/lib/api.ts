@@ -16,6 +16,11 @@ type NewDeviceResponse = {
     token: string;
 };
 
+export type AuthCodeResponse = {
+    authCode: string;
+    expiresAt: string; // when the code stops working (the server's time)
+};
+
 // fetch with this device's token attached
 async function authedFetch(path: string, init: RequestInit = {}) {
     const token = await getToken();
@@ -44,6 +49,42 @@ export async function createDevice(name: string): Promise<string> {
     });
     if (!res.ok) {
         throw new Error(`POST /api/devices failed with ${res.status}`);
+    }
+
+    const body: NewDeviceResponse = await res.json();
+    return body.token;
+}
+
+// a one-time code that another device types in to join this device's library
+export async function createAuthCode(): Promise<AuthCodeResponse> {
+    const res = await authedFetch("/api/auth-codes", { method: "POST" });
+    if (!res.ok) {
+        throw new Error(`POST /api/auth-codes failed with ${res.status}`);
+    }
+
+    return res.json();
+}
+
+// joins the library the code belongs to and returns this device's new token.
+// plain fetch like createDevice: this device has no token yet, and a 401 here means a bad code, not a bad token
+export async function pairDevice(code: string, name: string): Promise<string> {
+    const res = await fetch(`${apiUrl}/api/devices/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: code, name: name }),
+    });
+
+    // 401 = wrong, expired, or already used. the server doesn't say which on purpose
+    if (res.status === 401) {
+        throw new Error("wrong or expired code");
+    }
+
+    // 429 = the server limits how fast codes can be tried
+    if (res.status === 429) {
+        throw new Error("too many tries, wait a minute");
+    }
+    if (!res.ok) {
+        throw new Error(`POST /api/devices/pair failed with ${res.status}`);
     }
 
     const body: NewDeviceResponse = await res.json();
