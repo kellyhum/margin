@@ -23,8 +23,8 @@ func userIDFromCtx(r *http.Request) (uint, bool) {
 	return id, ok
 }
 
-func deviceIDFromCtx(r *http.Request) (uint, bool) {
-	id, ok := r.Context().Value(deviceIDKey).(uint)
+func deviceIDFromCtx(r *http.Request) (string, bool) {
+	id, ok := r.Context().Value(deviceIDKey).(string)
 	return id, ok
 }
 

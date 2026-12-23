@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	"golang.org/x/time/rate"
 	"gorm.io/driver/postgres"
@@ -77,10 +78,10 @@ func newTestLogger() *slog.Logger {
 // handler tests skip requireAuth and put these ids in the context themselves.
 // links have no foreign key to users, so these users don't need rows in the db
 const (
-	testUserID    uint = 1
-	testDeviceID  uint = 1
-	otherUserID   uint = 2
-	otherDeviceID uint = 2
+	testUserID    uint   = 1
+	testDeviceID  string = "00000000-0000-0000-0000-000000000001"
+	otherUserID   uint   = 2
+	otherDeviceID string = "00000000-0000-0000-0000-000000000002"
 )
 
 // sends the request as the test user, the same way requireAuth would after checking a token
@@ -88,7 +89,7 @@ func sendRequest(handler http.HandlerFunc, method string, path string, body stri
 	return sendRequestAs(handler, testUserID, testDeviceID, method, path, body)
 }
 
-func sendRequestAs(handler http.HandlerFunc, userID uint, deviceID uint, method string, path string, body string) *httptest.ResponseRecorder {
+func sendRequestAs(handler http.HandlerFunc, userID uint, deviceID string, method string, path string, body string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 
 	ctx := context.WithValue(request.Context(), userIDKey, userID)
@@ -756,8 +757,8 @@ func TestUpdateLinkObj(t *testing.T) {
 
 	saveTestLink(t, db, Link{Url: "https://example.com/a", Title: "An article", Type: "article", WordCount: 1000})
 
-	startedEvent := ReadEvent{ID: "event-1", LinkID: 1, Type: EventStarted, OccurredAt: start}
-	finishedEvent := ReadEvent{ID: "event-2", LinkID: 1, Type: EventFinished, OccurredAt: finish}
+	startedEvent := ReadEvent{ID: "event-1", LinkID: 1, DeviceID: testDeviceID, Type: EventStarted, OccurredAt: start}
+	finishedEvent := ReadEvent{ID: "event-2", LinkID: 1, DeviceID: testDeviceID, Type: EventFinished, OccurredAt: finish}
 
 	result := db.Create(&startedEvent)
 	if result.Error != nil {
@@ -1405,6 +1406,8 @@ func TestHandlersRejectRequestsWithoutUser(t *testing.T) {
 		{name: "pick link", handler: pickLink(db, logger), method: http.MethodGet, path: "/api/pick?minutes=10"},
 		{name: "save events", handler: saveEvents(db, logger), method: http.MethodPost, path: "/api/events", body: `[{"id": "event-1", "linkId": 1, "type": "started", "occurredAt": "2026-12-07T09:00:00Z"}]`},
 		{name: "generate auth code", handler: generateAuthCode(db, logger), method: http.MethodPost, path: "/api/auth-codes"},
+		{name: "get devices", handler: getDevices(db, logger), method: http.MethodGet, path: "/api/devices"},
+		{name: "remove device", handler: removeDevice(db, logger), method: http.MethodDelete, path: "/api/devices/1"},
 	}
 
 	for _, testCase := range testCases {
@@ -1599,7 +1602,7 @@ func TestSaveEventsSetsDeviceID(t *testing.T) {
 
 	for _, event := range events {
 		if event.DeviceID != testDeviceID {
-			t.Errorf("event %q DeviceID = %d, want %d", event.ID, event.DeviceID, testDeviceID)
+			t.Errorf("event %q DeviceID = %q, want %q", event.ID, event.DeviceID, testDeviceID)
 		}
 	}
 }
@@ -1638,7 +1641,7 @@ type authCapture struct {
 	called   bool
 	userID   uint
 	userOK   bool
-	deviceID uint
+	deviceID string
 	deviceOK bool
 }
 
@@ -1688,14 +1691,15 @@ func createTestDevice(t *testing.T, db *gorm.DB, token string, expiresAt time.Ti
 	return device
 }
 
-func loadDevice(t *testing.T, db *gorm.DB, deviceID uint) Device {
+func loadDevice(t *testing.T, db *gorm.DB, deviceID string) Device {
 	t.Helper()
 
 	var device Device
 
-	result := db.First(&device, deviceID)
+	// string ids need "id = ?", gorm would read a bare string as sql
+	result := db.First(&device, "id = ?", deviceID)
 	if result.Error != nil {
-		t.Fatalf("could not load device %d: %v", deviceID, result.Error)
+		t.Fatalf("could not load device %q: %v", deviceID, result.Error)
 	}
 
 	return device
@@ -1722,7 +1726,7 @@ func TestRequireAuthAcceptsValidToken(t *testing.T) {
 		t.Errorf("user id in context = %d (found %v), want %d", capture.userID, capture.userOK, device.UserID)
 	}
 	if !capture.deviceOK || capture.deviceID != device.ID {
-		t.Errorf("device id in context = %d (found %v), want %d", capture.deviceID, capture.deviceOK, device.ID)
+		t.Errorf("device id in context = %q (found %v), want %q", capture.deviceID, capture.deviceOK, device.ID)
 	}
 }
 
@@ -2069,7 +2073,7 @@ func TestCreateDeviceFromAuthCodeTokenPassesAuth(t *testing.T) {
 		t.Errorf("user id in context = %d (found %v), want %d", capture.userID, capture.userOK, existingDevice.UserID)
 	}
 	if !capture.deviceOK || capture.deviceID == existingDevice.ID {
-		t.Errorf("device id in context = %d (found %v), want the new device, not %d", capture.deviceID, capture.deviceOK, existingDevice.ID)
+		t.Errorf("device id in context = %q (found %v), want the new device, not %q", capture.deviceID, capture.deviceOK, existingDevice.ID)
 	}
 }
 
@@ -2285,4 +2289,287 @@ func TestRateLimitSharedAcrossIPs(t *testing.T) {
 	checkStatus(t, sendRequestFromIP(handler, "203.0.113.1"), http.StatusCreated)
 	checkStatus(t, sendRequestFromIP(handler, "203.0.113.2"), http.StatusCreated)
 	checkStatus(t, sendRequestFromIP(handler, "203.0.113.3"), http.StatusTooManyRequests)
+}
+
+// device list + remove tests
+
+// adds another device to an existing user. the token is the name + "-token", so names must be unique in a test
+func addTestDevice(t *testing.T, db *gorm.DB, userID uint, name string, expiresAt time.Time, revokedAt *time.Time) Device {
+	t.Helper()
+
+	device := Device{
+		UserID:    userID,
+		Name:      name,
+		TokenHash: hashToken(name + "-token"),
+		ExpiresAt: expiresAt,
+		RevokedAt: revokedAt,
+	}
+	result := db.Create(&device)
+	if result.Error != nil {
+		t.Fatalf("could not add test device: %v", result.Error)
+	}
+
+	return device
+}
+
+// handler tests skip the mux, so the {id} path value is set by hand
+func sendRemoveDeviceRequest(handler http.HandlerFunc, device Device, idParam string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodDelete, "/api/devices/"+idParam, nil)
+
+	ctx := context.WithValue(request.Context(), userIDKey, device.UserID)
+	ctx = context.WithValue(ctx, deviceIDKey, device.ID)
+	request = request.WithContext(ctx)
+	request.SetPathValue("id", idParam)
+
+	recorder := httptest.NewRecorder()
+	handler(recorder, request)
+
+	return recorder
+}
+
+func countActiveDevices(t *testing.T, db *gorm.DB, userID uint) int {
+	t.Helper()
+
+	devices, err := findActiveDevices(db, userID, time.Now())
+	if err != nil {
+		t.Fatalf("could not count active devices: %v", err)
+	}
+
+	return len(devices)
+}
+
+func TestGetDevices(t *testing.T) {
+	db := newTestDB(t)
+
+	later := time.Now().Add(24 * time.Hour)
+	earlier := time.Now().Add(-time.Hour)
+
+	laptop := createTestDevice(t, db, "laptop-token", later, nil)
+	phone := addTestDevice(t, db, laptop.UserID, "phone", later, nil)
+	addTestDevice(t, db, laptop.UserID, "removed", later, &earlier)
+	addTestDevice(t, db, laptop.UserID, "expired", earlier, nil)
+	createTestDevice(t, db, "someone-elses-token", later, nil)
+
+	recorder := sendRequestAs(getDevices(db, newTestLogger()), laptop.UserID, laptop.ID, http.MethodGet, "/api/devices", "")
+	checkStatus(t, recorder, http.StatusOK)
+
+	var resp devicesResponse
+	err := json.NewDecoder(recorder.Body).Decode(&resp)
+	if err != nil {
+		t.Fatalf("could not decode response: %v", err)
+	}
+
+	if resp.CurrentDeviceID != laptop.ID {
+		t.Errorf("currentDeviceId = %q, want %q", resp.CurrentDeviceID, laptop.ID)
+	}
+
+	if len(resp.Devices) != 2 {
+		t.Fatalf("got %d devices, want 2 (laptop + phone)", len(resp.Devices))
+	}
+	if resp.Devices[0].ID != laptop.ID || resp.Devices[0].Name != "Test device" {
+		t.Errorf("devices[0] = %+v, want the laptop", resp.Devices[0])
+	}
+	if resp.Devices[1].ID != phone.ID || resp.Devices[1].Name != "phone" {
+		t.Errorf("devices[1] = %+v, want the phone", resp.Devices[1])
+	}
+}
+
+// the token hash, expiry and revokedAt stay on the server
+func TestGetDevicesOnlySendsSafeFields(t *testing.T) {
+	db := newTestDB(t)
+
+	laptop := createTestDevice(t, db, "laptop-token", time.Now().Add(24*time.Hour), nil)
+
+	recorder := sendRequestAs(getDevices(db, newTestLogger()), laptop.UserID, laptop.ID, http.MethodGet, "/api/devices", "")
+	checkStatus(t, recorder, http.StatusOK)
+
+	var resp struct {
+		Devices []map[string]any `json:"devices"`
+	}
+	err := json.NewDecoder(recorder.Body).Decode(&resp)
+	if err != nil {
+		t.Fatalf("could not decode response: %v", err)
+	}
+	if len(resp.Devices) != 1 {
+		t.Fatalf("got %d devices, want 1", len(resp.Devices))
+	}
+
+	var keys []string
+	for key := range resp.Devices[0] {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+
+	wantKeys := []string{"createdAt", "id", "name"}
+	if !slices.Equal(keys, wantKeys) {
+		t.Errorf("device keys = %v, want %v", keys, wantKeys)
+	}
+}
+
+func TestRemoveDevice(t *testing.T) {
+	db := newTestDB(t)
+	logger := newTestLogger()
+
+	later := time.Now().Add(24 * time.Hour)
+	laptop := createTestDevice(t, db, "laptop-token", later, nil)
+	phone := addTestDevice(t, db, laptop.UserID, "phone", later, nil)
+
+	recorder := sendRemoveDeviceRequest(removeDevice(db, logger), laptop, phone.ID)
+	checkStatus(t, recorder, http.StatusNoContent)
+
+	if loadDevice(t, db, phone.ID).RevokedAt == nil {
+		t.Errorf("phone was not revoked")
+	}
+	if loadDevice(t, db, laptop.ID).RevokedAt != nil {
+		t.Errorf("laptop was revoked, want only the phone")
+	}
+
+	// the removed device is signed out on its next request
+	capture := &authCapture{}
+	authRecorder := sendAuthRequest(requireAuth(db, logger, newCaptureHandler(capture)), "Bearer phone-token")
+	checkStatus(t, authRecorder, http.StatusUnauthorized)
+}
+
+func TestRemoveDeviceSignsOutCurrentDevice(t *testing.T) {
+	db := newTestDB(t)
+
+	later := time.Now().Add(24 * time.Hour)
+	laptop := createTestDevice(t, db, "laptop-token", later, nil)
+	addTestDevice(t, db, laptop.UserID, "phone", later, nil)
+
+	recorder := sendRemoveDeviceRequest(removeDevice(db, newTestLogger()), laptop, laptop.ID)
+	checkStatus(t, recorder, http.StatusNoContent)
+
+	if loadDevice(t, db, laptop.ID).RevokedAt == nil {
+		t.Errorf("laptop was not revoked")
+	}
+}
+
+func TestRemoveDeviceRefusesLastDevice(t *testing.T) {
+	db := newTestDB(t)
+
+	laptop := createTestDevice(t, db, "laptop-token", time.Now().Add(24*time.Hour), nil)
+
+	recorder := sendRemoveDeviceRequest(removeDevice(db, newTestLogger()), laptop, laptop.ID)
+	checkStatus(t, recorder, http.StatusConflict)
+
+	if loadDevice(t, db, laptop.ID).RevokedAt != nil {
+		t.Errorf("last device was revoked")
+	}
+}
+
+// removed and expired devices can't log in, so they don't count as a 2nd device
+func TestRemoveDeviceIgnoresDeadDevicesWhenCounting(t *testing.T) {
+	db := newTestDB(t)
+
+	later := time.Now().Add(24 * time.Hour)
+	earlier := time.Now().Add(-time.Hour)
+
+	laptop := createTestDevice(t, db, "laptop-token", later, nil)
+	addTestDevice(t, db, laptop.UserID, "removed", later, &earlier)
+	addTestDevice(t, db, laptop.UserID, "expired", earlier, nil)
+
+	recorder := sendRemoveDeviceRequest(removeDevice(db, newTestLogger()), laptop, laptop.ID)
+	checkStatus(t, recorder, http.StatusConflict)
+
+	if loadDevice(t, db, laptop.ID).RevokedAt != nil {
+		t.Errorf("last working device was revoked")
+	}
+}
+
+func TestRemoveDeviceNotFound(t *testing.T) {
+	db := newTestDB(t)
+
+	later := time.Now().Add(24 * time.Hour)
+	earlier := time.Now().Add(-time.Hour)
+
+	laptop := createTestDevice(t, db, "laptop-token", later, nil)
+	addTestDevice(t, db, laptop.UserID, "phone", later, nil)
+	removed := addTestDevice(t, db, laptop.UserID, "removed", later, &earlier)
+	expired := addTestDevice(t, db, laptop.UserID, "expired", earlier, nil)
+	someoneElses := createTestDevice(t, db, "someone-elses-token", later, nil)
+	addTestDevice(t, db, someoneElses.UserID, "someone elses phone", later, nil)
+
+	testCases := []struct {
+		name    string
+		idParam string
+	}{
+		{name: "another user's device", idParam: someoneElses.ID},
+		{name: "already removed", idParam: removed.ID},
+		{name: "expired", idParam: expired.ID},
+		{name: "doesn't exist", idParam: uuid.NewString()},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			recorder := sendRemoveDeviceRequest(removeDevice(db, newTestLogger()), laptop, testCase.idParam)
+			checkStatus(t, recorder, http.StatusNotFound)
+		})
+	}
+
+	if loadDevice(t, db, someoneElses.ID).RevokedAt != nil {
+		t.Errorf("another user's device was revoked")
+	}
+	if countActiveDevices(t, db, laptop.UserID) != 2 {
+		t.Errorf("active devices changed, want laptop + phone still active")
+	}
+}
+
+func TestRemoveDeviceRejectsBadID(t *testing.T) {
+	db := newTestDB(t)
+
+	laptop := createTestDevice(t, db, "laptop-token", time.Now().Add(24*time.Hour), nil)
+
+	badIDs := []string{"", "abc", "1", "999", "-1", "not-a-uuid", "00000000-0000-0000-0000-00000000000"}
+	for _, badID := range badIDs {
+		t.Run(badID, func(t *testing.T) {
+			recorder := sendRemoveDeviceRequest(removeDevice(db, newTestLogger()), laptop, badID)
+			checkStatus(t, recorder, http.StatusBadRequest)
+		})
+	}
+}
+
+// the row lock means 2 devices removing each other at the same time can't leave the user with 0 devices
+func TestRemoveDevicesEachOtherAtOnce(t *testing.T) {
+	handler := removeDevice(newTestDB(t), newTestLogger())
+
+	// the race doesn't happen every time, so try a few rounds
+	const rounds = 20
+	for round := 0; round < rounds; round++ {
+		db := newTestDB(t)
+
+		later := time.Now().Add(24 * time.Hour)
+		laptop := createTestDevice(t, db, "laptop-token", later, nil)
+		phone := addTestDevice(t, db, laptop.UserID, "phone", later, nil)
+
+		statuses := make([]int, 2)
+
+		// both goroutines wait on start, so they send at the same time
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			statuses[0] = sendRemoveDeviceRequest(handler, laptop, phone.ID).Code
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			statuses[1] = sendRemoveDeviceRequest(handler, phone, laptop.ID).Code
+		}()
+		close(start)
+		wg.Wait()
+
+		slices.Sort(statuses)
+		wantStatuses := []int{http.StatusNoContent, http.StatusConflict}
+		if !slices.Equal(statuses, wantStatuses) {
+			t.Errorf("round %d: statuses = %v, want %v", round, statuses, wantStatuses)
+		}
+
+		activeCount := countActiveDevices(t, db, laptop.UserID)
+		if activeCount != 1 {
+			t.Fatalf("round %d: %d active devices left, want 1", round, activeCount)
+		}
+	}
 }
