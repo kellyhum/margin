@@ -20,6 +20,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	"golang.org/x/time/rate"
 
@@ -88,7 +89,7 @@ const (
 type ReadEvent struct {
 	ID         string `gorm:"primaryKey"` // unique per event on the device
 	LinkID     uint
-	DeviceID   uint `gorm:"primaryKey"`
+	DeviceID   string `gorm:"type:uuid;primaryKey"`
 	Type       EventType
 	OccurredAt time.Time
 	CreatedAt  time.Time
@@ -100,7 +101,7 @@ type User struct {
 }
 
 type Device struct {
-	ID        uint       `gorm:"primaryKey" json:"id"`
+	ID        string     `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"` // random (made by postgres), so ids don't give away how many devices exist
 	UserID    uint       `gorm:"index" json:"-"`
 	Name      string     `json:"name"`
 	TokenHash string     `gorm:"uniqueIndex" json:"-"`
@@ -120,6 +121,18 @@ type AuthCode struct {
 type authCodeResponse struct {
 	AuthCode  string    `json:"authCode"`
 	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// one device on the settings page (no token hash, expiry or revokedAt)
+type deviceResponse struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type devicesResponse struct {
+	CurrentDeviceID string           `json:"currentDeviceId"` // the device making the request, so the frontend can highlight it
+	Devices         []deviceResponse `json:"devices"`
 }
 
 type eventRequest struct {
@@ -981,6 +994,166 @@ func createDeviceFromAuthCode(db *gorm.DB, logger *slog.Logger) http.HandlerFunc
 	}
 }
 
+// devices that can still log in: not removed, token not expired.
+func findActiveDevices(tx *gorm.DB, userID uint, now time.Time) ([]Device, error) {
+	devices := []Device{}
+
+	result := tx.Where("user_id = ? AND revoked_at IS NULL AND expires_at > ?", userID, now).
+		Order("created_at, id").
+		Find(&devices)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+
+	return devices, nil
+}
+
+func toDeviceResponses(devices []Device) []deviceResponse {
+	responses := []deviceResponse{}
+
+	for _, device := range devices {
+		responses = append(responses, deviceResponse{
+			ID:        device.ID,
+			Name:      device.Name,
+			CreatedAt: device.CreatedAt,
+		})
+	}
+
+	return responses
+}
+
+func containsDevice(devices []Device, deviceID string) bool {
+	for _, device := range devices {
+		if device.ID == deviceID {
+			return true
+		}
+	}
+
+	return false
+}
+
+func getDevices(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := userIDFromCtx(r)
+		if !ok {
+			logger.Error("missing user id in context")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		currentDeviceID, ok := deviceIDFromCtx(r)
+		if !ok {
+			logger.Error("missing device id in context")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		devices, err := findActiveDevices(db, userID, time.Now())
+		if err != nil {
+			logger.Error("could not get devices from db",
+				"user_id", userID,
+				"error", err)
+			http.Error(w, "could not get devices from db", http.StatusInternalServerError)
+			return
+		}
+
+		resp := devicesResponse{
+			CurrentDeviceID: currentDeviceID,
+			Devices:         toDeviceResponses(devices),
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(resp)
+	}
+}
+
+var errDeviceNotFound = errors.New("device not found")
+var errLastDevice = errors.New("can't remove your only device")
+
+func removeDevice(db *gorm.DB, logger *slog.Logger) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := userIDFromCtx(r)
+		if !ok {
+			logger.Error("missing user id in context")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		currentDeviceID, ok := deviceIDFromCtx(r)
+		if !ok {
+			logger.Error("missing device id in context")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		// check it's a uuid first, postgres errors (500) on anything else
+		parsedID, err := uuid.Parse(r.PathValue("id"))
+		if err != nil {
+			logger.Warn("invalid device id",
+				"error", err)
+			http.Error(w, "invalid device id", http.StatusBadRequest)
+			return
+		}
+		deviceID := parsedID.String() // lowercase with dashes, the same way postgres sends it back
+
+		now := time.Now()
+
+		err = db.Transaction(func(tx *gorm.DB) error {
+			// lock all of this user's devices (select ... for update), not just the one being removed.
+			lockedTx := tx.Clauses(clause.Locking{Strength: "UPDATE"})
+			devices, err := findActiveDevices(lockedTx, userID, now)
+			if err != nil {
+				return fmt.Errorf("could not find devices: %w", err)
+			}
+
+			if !containsDevice(devices, deviceID) {
+				return errDeviceNotFound
+			}
+			if len(devices) == 1 {
+				return errLastDevice
+			}
+
+			result := tx.Model(&Device{}).
+				Where("id = ? AND user_id = ?", deviceID, userID).
+				Update("revoked_at", now)
+			if result.Error != nil {
+				return fmt.Errorf("could not revoke device: %w", result.Error)
+			}
+
+			return nil
+		})
+		// 404 for other users' devices too, so ids can't be leaked
+		if errors.Is(err, errDeviceNotFound) {
+			logger.Warn("device not found",
+				"user_id", userID,
+				"device_id", deviceID)
+			http.Error(w, "device not found", http.StatusNotFound)
+			return
+		}
+		if errors.Is(err, errLastDevice) {
+			logger.Warn("tried to remove only device",
+				"user_id", userID,
+				"device_id", deviceID)
+			http.Error(w, "can't remove your only device", http.StatusConflict)
+			return
+		}
+		if err != nil {
+			logger.Error("could not remove device",
+				"user_id", userID,
+				"device_id", deviceID,
+				"error", err)
+			http.Error(w, "could not remove device", http.StatusInternalServerError)
+			return
+		}
+
+		logger.Info("device removed",
+			"device_id", deviceID,
+			"removed_by_device_id", currentDeviceID,
+			"user_id", userID)
+
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
@@ -1021,8 +1194,9 @@ func main() {
 	http.HandleFunc("GET /api/pick", requireAuth(db, logger, pickLink(db, logger))) // takes the ?minutes=X param
 	http.HandleFunc("POST /api/events", requireAuth(db, logger, saveEvents(db, logger)))
 	http.HandleFunc("POST /api/auth-codes", requireAuth(db, logger, generateAuthCode(db, logger)))
+	http.HandleFunc("GET /api/devices", requireAuth(db, logger, getDevices(db, logger)))
+	http.HandleFunc("DELETE /api/devices/{id}", requireAuth(db, logger, removeDevice(db, logger)))
 
-	// separate limiters, so spamming one route doesn't block the other
 	newDeviceLimiter := rate.NewLimiter(rate.Every(newDeviceRateLimit), newDeviceBurst)
 	http.HandleFunc("POST /api/devices", rateLimit(newDeviceLimiter, createNewUserAndDevice(db, logger))) // body: {"name": "..."}
 

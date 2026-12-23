@@ -4,6 +4,7 @@ go 1.26.6
 
 require (
 	codeberg.org/readeck/go-readability/v2 v2.1.3
+	github.com/google/uuid v1.6.0
 	github.com/joho/godotenv v1.5.1
 	golang.org/x/time v0.16.0
 	gorm.io/driver/postgres v1.6.3
