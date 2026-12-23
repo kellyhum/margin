@@ -37,14 +37,15 @@ function getButtonLabel(
     return "get a code";
 }
 
-function sortDevices(devices: Device[]): Device[] {
+// this device first, then the rest oldest first
+function sortDevices(devices: Device[], currentDeviceID: string): Device[] {
     const sorted = [...devices];
 
     sorted.sort((a, b) => {
-        if (a.isCurrent) {
+        if (a.id === currentDeviceID) {
             return -1;
         }
-        if (b.isCurrent) {
+        if (b.id === currentDeviceID) {
             return 1;
         }
         return a.createdAt.localeCompare(b.createdAt);
@@ -53,7 +54,7 @@ function sortDevices(devices: Device[]): Device[] {
     return sorted;
 }
 
-function withoutDevice(devices: Device[], deviceID: number): Device[] {
+function withoutDevice(devices: Device[], deviceID: string): Device[] {
     const remaining: Device[] = [];
 
     for (const device of devices) {
@@ -65,11 +66,11 @@ function withoutDevice(devices: Device[], deviceID: number): Device[] {
     return remaining;
 }
 
-function getActionLabel(device: Device, isBusy: boolean): string {
-    if (device.isCurrent && isBusy) {
+function getActionLabel(isCurrent: boolean, isBusy: boolean): string {
+    if (isCurrent && isBusy) {
         return "signing out…";
     }
-    if (device.isCurrent) {
+    if (isCurrent) {
         return "sign out";
     }
     if (isBusy) {
@@ -209,15 +210,17 @@ function AddDevice() {
 // every device on this library. other devices can be removed, this one can sign out
 function Devices() {
     const [devices, setDevices] = useState<Device[]>([]);
+    const [currentDeviceID, setCurrentDeviceID] = useState<string | null>(null); // null until the list loads
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-    const [busyID, setBusyID] = useState<number | null>(null); // the device a remove or sign out is running for
+    const [busyID, setBusyID] = useState<string | null>(null); // the device a remove or sign out is running for
 
     useEffect(() => {
         async function load() {
             try {
                 const data = await fetchDevices();
-                setDevices(sortDevices(data));
+                setCurrentDeviceID(data.currentDeviceId);
+                setDevices(sortDevices(data.devices, data.currentDeviceId));
             } catch (err) {
                 setError(`couldn't load devices: ${getErrorMessage(err)}`);
             } finally {
@@ -286,7 +289,7 @@ function Devices() {
     }
 
     function handleAction(device: Device) {
-        if (device.isCurrent) {
+        if (device.id === currentDeviceID) {
             signOut(device);
             return;
         }
@@ -316,6 +319,7 @@ function Devices() {
                         <DeviceRow
                             key={device.id}
                             device={device}
+                            isCurrent={device.id === currentDeviceID}
                             isBusy={busyID === device.id}
                             disabled={busyID !== null}
                             onAction={() => handleAction(device)}
@@ -329,18 +333,25 @@ function Devices() {
 
 type DeviceRowProps = {
     device: Device;
+    isCurrent: boolean; // this row is the device you're on
     isBusy: boolean; // this row's remove or sign out is running
     disabled: boolean; // any remove or sign out is running
     onAction: () => void;
 };
 
 // name, "this device" tag and when it was added on the left; remove or sign out on the right
-function DeviceRow({ device, isBusy, disabled, onAction }: DeviceRowProps) {
+function DeviceRow({
+    device,
+    isCurrent,
+    isBusy,
+    disabled,
+    onAction,
+}: DeviceRowProps) {
     return (
         <div className="-mx-2 flex items-baseline justify-between gap-4 rounded-md px-2 py-1.5">
             <span className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
                 <span className="text-row leading-snug">{device.name}</span>
-                {device.isCurrent && (
+                {isCurrent && (
                     <span className="rounded-md bg-accent/12 px-2 py-0.5 font-mono text-xs text-accent">
                         this device
                     </span>
@@ -356,7 +367,7 @@ function DeviceRow({ device, isBusy, disabled, onAction }: DeviceRowProps) {
                 disabled={disabled}
                 onClick={onAction}
             >
-                {getActionLabel(device, isBusy)}
+                {getActionLabel(isCurrent, isBusy)}
             </button>
         </div>
     );

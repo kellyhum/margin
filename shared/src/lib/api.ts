@@ -24,6 +24,11 @@ export type AuthCodeResponse = {
     expiresAt: string; // when the code stops working (the server's time)
 };
 
+export type DevicesResponse = {
+    currentDeviceId: string; // the device making the request (this one)
+    devices: Device[];
+};
+
 // fetch with this device's token attached
 async function authedFetch(path: string, init: RequestInit = {}) {
     const token = await getToken();
@@ -99,8 +104,8 @@ export async function pairDevice(code: string, name: string): Promise<string> {
     return body.token;
 }
 
-// every device on this library that hasn't been removed
-export async function fetchDevices(): Promise<Device[]> {
+// every device on this library that can still log in, and which one is this device
+export async function fetchDevices(): Promise<DevicesResponse> {
     const res = await authedFetch("/api/devices");
     if (!res.ok) {
         throw new Error(`GET /api/devices failed with ${res.status}`);
@@ -110,7 +115,7 @@ export async function fetchDevices(): Promise<Device[]> {
 }
 
 // removing your own device = signing out
-export async function removeDevice(id: number): Promise<RemoveResult> {
+export async function removeDevice(id: string): Promise<RemoveResult> {
     const res = await authedFetch(`/api/devices/${id}`, { method: "DELETE" });
 
     // 409 = it's your last device
