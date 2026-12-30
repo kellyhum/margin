@@ -18,15 +18,17 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const minEmailKeyBytes = 32 // same size as the sha256 output
-const maxEmailLength = 254  // longest address email servers accept
+const minEmailKeyBytes = 32                  // same size as the sha256 output
+const maxEmailLength = 254                   // longest address email servers accept
+const emailWaitAfterRemoval = 24 * time.Hour // stops one device from removing the others and adding its own email right after
 
 type addRecoveryEmailRequest struct {
 	Email string `json:"email"`
 }
 
 type addRecoveryEmailResponse struct {
-	NeedsApproval bool `json:"needsApproval"` // true = nothing was stored, another device has to approve first
+	NeedsApproval bool       `json:"needsApproval"` // true = nothing was stored, another device has to approve first
+	WaitUntil     *time.Time `json:"waitUntil"`     // not null = nothing was stored, a device was removed recently
 }
 
 type recoveryEmailResponse struct {
@@ -90,6 +92,24 @@ func needsApproval(activeDevices []Device) bool {
 	return len(activeDevices) > 1
 }
 
+// nil = no device was removed recently, so there's no wait
+func findEmailWaitUntil(tx *gorm.DB, userID uint, now time.Time) (*time.Time, error) {
+	var device Device
+	result := tx.Where("user_id = ? AND revoked_at > ?", userID, now.Add(-emailWaitAfterRemoval)).
+		Order("revoked_at DESC").
+		Limit(1).
+		Find(&device)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return nil, nil
+	}
+
+	waitUntil := device.RevokedAt.Add(emailWaitAfterRemoval)
+	return &waitUntil, nil
+}
+
 func addRecoveryEmail(db *gorm.DB, logger *slog.Logger, emailKey []byte) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID, ok := userIDFromCtx(r)
@@ -127,6 +147,7 @@ func addRecoveryEmail(db *gorm.DB, logger *slog.Logger, emailKey []byte) http.Ha
 
 		now := time.Now()
 		approvalNeeded := false
+		var waitUntil *time.Time
 
 		err = db.Transaction(func(tx *gorm.DB) error {
 			// lock the user (select ... for update) so the email can't get confirmed between the check and the update
@@ -147,6 +168,16 @@ func addRecoveryEmail(db *gorm.DB, logger *slog.Logger, emailKey []byte) http.Ha
 			if err != nil {
 				return fmt.Errorf("could not find devices: %w", err)
 			}
+
+			// has to run after findActiveDevices: if a removal lands in between, this still sees it
+			waitUntil, err = findEmailWaitUntil(tx, userID, now)
+			if err != nil {
+				return fmt.Errorf("could not find removed devices: %w", err)
+			}
+			if waitUntil != nil {
+				return nil
+			}
+
 			if needsApproval(devices) {
 				approvalNeeded = true
 				return nil
@@ -184,9 +215,13 @@ func addRecoveryEmail(db *gorm.DB, logger *slog.Logger, emailKey []byte) http.Ha
 		logger.Info("recovery email requested",
 			"user_id", userID,
 			"device_id", deviceID,
-			"needs_approval", approvalNeeded)
+			"needs_approval", approvalNeeded,
+			"has_to_wait", waitUntil != nil)
 
-		resp := addRecoveryEmailResponse{NeedsApproval: approvalNeeded}
+		resp := addRecoveryEmailResponse{
+			NeedsApproval: approvalNeeded,
+			WaitUntil:     waitUntil,
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)

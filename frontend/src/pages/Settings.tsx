@@ -6,11 +6,12 @@ import {
     fetchLinks,
     fetchRecoveryEmail,
     removeDevice,
+    type AddRecoveryEmailResponse,
     type AuthCodeResponse,
 } from "@margin/shared/lib/api";
 import type { Device, Link, RecoveryEmail } from "@margin/shared/lib/types";
 import { getErrorMessage } from "@margin/shared/lib/errors";
-import { shortDate } from "@margin/shared/lib/format";
+import { shortDate, shortDateTime } from "@margin/shared/lib/format";
 import { clearOutbox, sendOutboxToServer } from "@margin/shared/lib/outbox";
 import { clearToken } from "@margin/shared/lib/token";
 import { Header } from "../components/Header";
@@ -92,6 +93,17 @@ function getEmailStatus(recovery: RecoveryEmail): string | null {
         return `${added} · not confirmed yet`;
     }
     return `${added} · confirmed`;
+}
+
+// null = it was saved
+function getNotSavedReason(response: AddRecoveryEmailResponse): string | null {
+    if (response.waitUntil !== null) {
+        return `not saved: a device was removed recently, so you can add an email after ${shortDateTime(response.waitUntil)}.`;
+    }
+    if (response.needsApproval) {
+        return "not saved: this needs approval from another device.";
+    }
+    return null;
 }
 
 function getEmailButtonLabel(saving: boolean, hasEmail: boolean): string {
@@ -404,7 +416,7 @@ function RecoveryEmailForm() {
     const [recovery, setRecovery] = useState<RecoveryEmail | null>(null); // null until it loads
     const [email, setEmail] = useState("");
     const [saving, setSaving] = useState(false);
-    const [needsApproval, setNeedsApproval] = useState(false);
+    const [notSavedReason, setNotSavedReason] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
 
     let status: string | null = null;
@@ -438,13 +450,14 @@ function RecoveryEmailForm() {
         }
 
         setSaving(true);
-        setNeedsApproval(false);
+        setNotSavedReason(null);
         setError(null);
 
         try {
-            const result = await addRecoveryEmail(trimmed);
-            if (result === "needsApproval") {
-                setNeedsApproval(true);
+            const response = await addRecoveryEmail(trimmed);
+            const reason = getNotSavedReason(response);
+            if (reason !== null) {
+                setNotSavedReason(reason);
                 return;
             }
 
@@ -470,9 +483,9 @@ function RecoveryEmailForm() {
 
             {status && <p className="font-mono text-xs text-muted">{status}</p>}
 
-            {needsApproval && (
-                <p className="font-mono text-xs text-muted">
-                    not saved: this needs approval from another device.
+            {notSavedReason && (
+                <p className="max-w-md font-mono text-xs text-muted">
+                    {notSavedReason}
                 </p>
             )}
 

@@ -16,11 +16,10 @@ export type SaveResult = "saved" | "unreadable" | "duplicate";
 // lastDevice = the server won't remove your only device, since nobody could open the library again
 export type RemoveResult = "removed" | "lastDevice";
 
-// needsApproval = nothing was saved, another device has to approve it first
-export type AddRecoveryEmailResult = "saved" | "needsApproval";
-
-type AddRecoveryEmailResponse = {
-    needsApproval: boolean;
+// if either one is set, the email wasn't saved
+export type AddRecoveryEmailResponse = {
+    needsApproval: boolean; // another device has to approve it first
+    waitUntil: string | null; // a device was removed recently, so new emails have to wait until then
 };
 
 type LookupResponse = {
@@ -153,7 +152,7 @@ export async function fetchRecoveryEmail(): Promise<RecoveryEmail> {
 
 export async function addRecoveryEmail(
     email: string,
-): Promise<AddRecoveryEmailResult> {
+): Promise<AddRecoveryEmailResponse> {
     const res = await authedFetch("/api/recovery-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -172,12 +171,7 @@ export async function addRecoveryEmail(
         throw new Error(`POST /api/recovery-email failed with ${res.status}`);
     }
 
-    const body: AddRecoveryEmailResponse = await res.json();
-    if (body.needsApproval) {
-        return "needsApproval";
-    }
-
-    return "saved";
+    return res.json();
 }
 
 export async function fetchLinks(): Promise<Link[]> {

@@ -116,6 +116,7 @@ in summary, the core issue is that: saving a link doesn't mean i'll actually go 
         - settings page: recovery email input
         - users table: hmac of the email, when it was set, which device set it, when it was confirmed (empty for now)
         - helper checks active devices: 1 device = store it, 2+ = store nothing and say "needs approval from another device"
+        - if a device was removed in the last day, store nothing and say when they can add one (stops a stolen device from removing the others + adding its own email right away)
         - done when: 1 device saves an unconfirmed email, 2 devices shows the approval message
     - piece 2: confirm it with an email link
         - send a one-time link to the address (logged locally until deploy)
