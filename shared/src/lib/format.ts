@@ -45,6 +45,19 @@ export function shortDate(isoDate: string): string {
     return label.toLowerCase();
 }
 
+// e.g. "nov 28, 8:41 pm"
+export function shortDateTime(isoDate: string): string {
+    const date = new Date(isoDate);
+    const label = date.toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+    });
+
+    return label.toLowerCase();
+}
+
 // e.g. 45 → "45 min"
 export function formatDuration(minutes: number): string {
     if (minutes < 60) {

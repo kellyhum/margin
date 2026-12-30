@@ -1408,6 +1408,8 @@ func TestHandlersRejectRequestsWithoutUser(t *testing.T) {
 		{name: "generate auth code", handler: generateAuthCode(db, logger), method: http.MethodPost, path: "/api/auth-codes"},
 		{name: "get devices", handler: getDevices(db, logger), method: http.MethodGet, path: "/api/devices"},
 		{name: "remove device", handler: removeDevice(db, logger), method: http.MethodDelete, path: "/api/devices/1"},
+		{name: "get recovery email", handler: getRecoveryEmail(db, logger), method: http.MethodGet, path: "/api/recovery-email"},
+		{name: "add recovery email", handler: addRecoveryEmail(db, logger, testEmailKey), method: http.MethodPost, path: "/api/recovery-email", body: `{"email": "me@example.com"}`},
 	}
 
 	for _, testCase := range testCases {

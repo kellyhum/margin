@@ -1,14 +1,17 @@
 import { useEffect, useState } from "react";
 import {
+    addRecoveryEmail,
     createAuthCode,
     fetchDevices,
     fetchLinks,
+    fetchRecoveryEmail,
     removeDevice,
+    type AddRecoveryEmailResponse,
     type AuthCodeResponse,
 } from "@margin/shared/lib/api";
-import type { Device, Link } from "@margin/shared/lib/types";
+import type { Device, Link, RecoveryEmail } from "@margin/shared/lib/types";
 import { getErrorMessage } from "@margin/shared/lib/errors";
-import { shortDate } from "@margin/shared/lib/format";
+import { shortDate, shortDateTime } from "@margin/shared/lib/format";
 import { clearOutbox, sendOutboxToServer } from "@margin/shared/lib/outbox";
 import { clearToken } from "@margin/shared/lib/token";
 import { Header } from "../components/Header";
@@ -79,6 +82,40 @@ function getActionLabel(isCurrent: boolean, isBusy: boolean): string {
     return "remove";
 }
 
+// null = no recovery email
+function getEmailStatus(recovery: RecoveryEmail): string | null {
+    if (recovery.setAt === null) {
+        return null;
+    }
+
+    const added = `added ${shortDate(recovery.setAt)} from ${recovery.deviceName}`;
+    if (recovery.confirmedAt === null) {
+        return `${added} · not confirmed yet`;
+    }
+    return `${added} · confirmed`;
+}
+
+// null = it was saved
+function getNotSavedReason(response: AddRecoveryEmailResponse): string | null {
+    if (response.waitUntil !== null) {
+        return `not saved: a device was removed recently, so you can add an email after ${shortDateTime(response.waitUntil)}.`;
+    }
+    if (response.needsApproval) {
+        return "not saved: this needs approval from another device.";
+    }
+    return null;
+}
+
+function getEmailButtonLabel(saving: boolean, hasEmail: boolean): string {
+    if (saving) {
+        return "saving…";
+    }
+    if (hasEmail) {
+        return "replace email";
+    }
+    return "add email";
+}
+
 function getExportFileName(): string {
     const now = new Date();
     const year = now.getFullYear();
@@ -115,6 +152,7 @@ export function Settings() {
 
                 <AddDevice />
                 <Devices />
+                <RecoveryEmailForm />
                 <ExportLinks />
             </main>
         </div>
@@ -370,6 +408,110 @@ function DeviceRow({
                 {getActionLabel(isCurrent, isBusy)}
             </button>
         </div>
+    );
+}
+
+// adds the email that gets you back in after losing every device
+function RecoveryEmailForm() {
+    const [recovery, setRecovery] = useState<RecoveryEmail | null>(null); // null until it loads
+    const [email, setEmail] = useState("");
+    const [saving, setSaving] = useState(false);
+    const [notSavedReason, setNotSavedReason] = useState<string | null>(null);
+    const [error, setError] = useState<string | null>(null);
+
+    let status: string | null = null;
+    let isConfirmed = false;
+    if (recovery !== null) {
+        status = getEmailStatus(recovery);
+        isConfirmed = recovery.confirmedAt !== null;
+    }
+
+    useEffect(() => {
+        async function load() {
+            try {
+                setRecovery(await fetchRecoveryEmail());
+            } catch (err) {
+                setError(
+                    `couldn't load your recovery email: ${getErrorMessage(err)}`,
+                );
+            }
+        }
+
+        load();
+    }, []);
+
+    async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
+        e.preventDefault();
+
+        const trimmed = email.trim();
+        if (trimmed === "") {
+            setError("enter an email address");
+            return;
+        }
+
+        setSaving(true);
+        setNotSavedReason(null);
+        setError(null);
+
+        try {
+            const response = await addRecoveryEmail(trimmed);
+            const reason = getNotSavedReason(response);
+            if (reason !== null) {
+                setNotSavedReason(reason);
+                return;
+            }
+
+            setEmail("");
+            setRecovery(await fetchRecoveryEmail());
+        } catch (err) {
+            setError(`couldn't save the email: ${getErrorMessage(err)}`);
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    return (
+        <section className="mt-4 flex flex-col gap-3">
+            <h2 className="border-b border-line pb-1.5 font-mono text-xs font-normal text-muted">
+                recovery email
+            </h2>
+            <p className="max-w-md text-row leading-relaxed text-ink/80">
+                for getting back into your library if you lose every device.
+                margin doesn't store the address itself, so it can't show it
+                here.
+            </p>
+
+            {status && <p className="font-mono text-xs text-muted">{status}</p>}
+
+            {notSavedReason && (
+                <p className="max-w-md font-mono text-xs text-muted">
+                    {notSavedReason}
+                </p>
+            )}
+
+            {error && <p className="font-mono text-xs text-muted">{error}</p>}
+
+            {recovery !== null && !isConfirmed && (
+                <form className="flex flex-col gap-3" onSubmit={handleSubmit}>
+                    <input
+                        className="w-full max-w-xs rounded-md border border-line bg-transparent px-2.5 py-1 font-mono text-sm outline-none placeholder:text-muted focus:border-accent"
+                        type="email"
+                        autoComplete="email"
+                        aria-label="recovery email"
+                        placeholder="e.g. you@example.com"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                    />
+                    <button
+                        type="submit"
+                        className="w-fit cursor-pointer rounded-md bg-accent px-3.5 py-1 font-mono text-sm text-white hover:bg-accent/90 disabled:cursor-default disabled:opacity-60"
+                        disabled={saving}
+                    >
+                        {getEmailButtonLabel(saving, status !== null)}
+                    </button>
+                </form>
+            )}
+        </section>
     );
 }
 

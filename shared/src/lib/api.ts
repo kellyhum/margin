@@ -1,4 +1,10 @@
-import type { Device, EventType, Link, ReadEvent } from "./types";
+import type {
+    Device,
+    EventType,
+    Link,
+    ReadEvent,
+    RecoveryEmail,
+} from "./types";
 import { clearToken, getToken } from "./token";
 
 // the website leaves VITE_API_URL unset, so calls stay "/api/..." and go through the Vite proxy.
@@ -9,6 +15,12 @@ export type SaveResult = "saved" | "unreadable" | "duplicate";
 
 // lastDevice = the server won't remove your only device, since nobody could open the library again
 export type RemoveResult = "removed" | "lastDevice";
+
+// if either one is set, the email wasn't saved
+export type AddRecoveryEmailResponse = {
+    needsApproval: boolean; // another device has to approve it first
+    waitUntil: string | null; // a device was removed recently, so new emails have to wait until then
+};
 
 type LookupResponse = {
     exists: boolean;
@@ -127,6 +139,39 @@ export async function removeDevice(id: string): Promise<RemoveResult> {
     }
 
     return "removed";
+}
+
+export async function fetchRecoveryEmail(): Promise<RecoveryEmail> {
+    const res = await authedFetch("/api/recovery-email");
+    if (!res.ok) {
+        throw new Error(`GET /api/recovery-email failed with ${res.status}`);
+    }
+
+    return res.json();
+}
+
+export async function addRecoveryEmail(
+    email: string,
+): Promise<AddRecoveryEmailResponse> {
+    const res = await authedFetch("/api/recovery-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email }),
+    });
+
+    if (res.status === 400) {
+        throw new Error("that doesn't look like an email address");
+    }
+
+    // 409 = a confirmed email can't be replaced
+    if (res.status === 409) {
+        throw new Error("you already have a confirmed recovery email");
+    }
+    if (!res.ok) {
+        throw new Error(`POST /api/recovery-email failed with ${res.status}`);
+    }
+
+    return res.json();
 }
 
 export async function fetchLinks(): Promise<Link[]> {

@@ -96,8 +96,12 @@ type ReadEvent struct {
 }
 
 type User struct {
-	ID        uint      `gorm:"primaryKey" json:"id"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID                       uint       `gorm:"primaryKey" json:"id"`
+	RecoveryEmailHMAC        *string    `json:"-"` // not unique: 2 users can type the same address, only its owner can confirm it
+	RecoveryEmailSetAt       *time.Time `json:"-"`
+	RecoveryEmailDeviceID    *string    `gorm:"type:uuid" json:"-"` // the device that set it
+	RecoveryEmailConfirmedAt *time.Time `json:"-"`                  // nil = not confirmed, so it can't be used to recover
+	CreatedAt                time.Time  `json:"createdAt"`
 }
 
 type Device struct {
@@ -1175,6 +1179,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	emailKey, err := loadEmailKey()
+	if err != nil {
+		logger.Error("could not load email key",
+			"error", err)
+		os.Exit(1)
+	}
+
 	db, err := gorm.Open(postgres.New(postgres.Config{
 		DSN: dsn,
 	}), &gorm.Config{
@@ -1196,6 +1207,8 @@ func main() {
 	http.HandleFunc("POST /api/auth-codes", requireAuth(db, logger, generateAuthCode(db, logger)))
 	http.HandleFunc("GET /api/devices", requireAuth(db, logger, getDevices(db, logger)))
 	http.HandleFunc("DELETE /api/devices/{id}", requireAuth(db, logger, removeDevice(db, logger)))
+	http.HandleFunc("GET /api/recovery-email", requireAuth(db, logger, getRecoveryEmail(db, logger)))
+	http.HandleFunc("POST /api/recovery-email", requireAuth(db, logger, addRecoveryEmail(db, logger, emailKey))) // body: {"email": "..."}
 
 	newDeviceLimiter := rate.NewLimiter(rate.Every(newDeviceRateLimit), newDeviceBurst)
 	http.HandleFunc("POST /api/devices", rateLimit(newDeviceLimiter, createNewUserAndDevice(db, logger))) // body: {"name": "..."}
