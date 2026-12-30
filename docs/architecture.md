@@ -109,38 +109,48 @@ in summary, the core issue is that: saving a link doesn't mean i'll actually go 
 
 ### recovery email
 
-> u already use margin but lost every signed in device -> type the email linked to ur library -> get a one-time link -> back in
+> lost every device -> type ur email -> get a code -> type it in -> back in
 
-- pieces
-    - piece 1: add a recovery email (not confirmed yet)
-        - settings page: recovery email input
-        - users table: hmac of the email, when it was set, which device set it, when it was confirmed (empty for now)
-        - helper checks active devices: 1 device = store it, 2+ = store nothing and say "needs approval from another device"
-        - if a device was removed in the last day, store nothing and say when they can add one (stops a stolen device from removing the others + adding its own email right away)
-        - done when: 1 device saves an unconfirmed email, 2 devices shows the approval message
-    - piece 2: confirm it with an email link
-        - send a one-time link to the address (logged locally until deploy)
-        - the link opens a page with a confirm button -> marks the email confirmed
-        - done when: click the logged link -> settings shows the email as confirmed
-    - piece 3: approve it from another device (2+ devices)
-        - new table for waiting requests. keeps the real email so the popup can show it, deleted once approved or expired
-        - popup on the other devices: "<device name> wants to add <recovery email>" + approve button
-        - approving sends the confirm link from piece 2
-        - done when: add on device a -> approve on device b -> confirm link shows up in the log
-    - piece 4: ask for a recovery link
-        - welcome page: "recover with email" + email input
-        - new endpoint (rate limited): hmac the typed email, only match confirmed emails, send a one-time link that expires in minutes
-        - always says "check your email", whether it matched or not
-        - done when: known + unknown emails get the same message, only the known one logs a link
-    - piece 5: open the link -> new device
-        - the link opens a page with a device name input + button (email scanners open links, so opening it can't use it up)
-        - button -> uses up the link, makes a new device, gives that browser a token
-        - done when: a browser with no token gets back into the same library, and the link fails the second time
-    - piece 6: notify every device
-        - banner the next time each device opens margin, e.g. "recovery email added by <device name>"
-        - done when: add an email on device a -> banner shows on device b
-    - piece 7: change or remove the email
-        - confirm with the current email first (type it again, since only the hmac is stored)
-        - notifies every device (piece 6)
-        - allow signing out of ur only device once there's a confirmed email + update the settings text
-        - done when: change it, remove it, and sign out of the only device
+- what counts as a device
+    - laptop = the extension
+    - phone = the website
+- codes: work once, expire in minutes, only a few tries. logged instead of emailed until deploy
+
+pieces
+
+- piece 1: add an email (done)
+    - u type an email in settings, then:
+        - if u removed a device in the last day: the email isn't saved, try again a day after the removal
+            - why: someone with unauthorized access to one of ur devices could remove another device, then add their own email right away
+        - if u have 2+ devices: the email isn't saved until another device approves it (piece 4)
+        - if u have 1 device: the email is saved as "not confirmed yet"
+    - "saved" = only the email's hmac is stored, never the email itself
+- piece 2: move the website into the extension on laptops (own branch)
+    - library, history + settings become extension pages
+    - the website stays for phones, using the same pages from `shared`
+    - done when: settings opens inside the extension and shows 1 device
+- piece 3: confirm the email
+    - send a code -> type it into settings
+    - done when: settings says "confirmed"
+- piece 4: approve from another device
+    - the other device shows "<device> wants to add <email>" + an approve button
+    - keep the real email only until it's approved or expires
+    - devices less than a day old can't approve
+    - done when: add on the phone -> approve on the laptop -> code gets sent
+- piece 5: ask for a recovery code
+    - welcome screen: "recover with email"
+    - same reply whether the email exists or not
+    - done when: only a confirmed email gets a code
+- piece 6: type the code -> back in
+    - makes a new device + signs out all the others
+    - done when: ur library is back, and the same code fails the second time
+- piece 7: tell every device when the email changes
+    - banner the next time margin opens
+    - done when: add an email on the laptop -> banner on the phone
+- piece 8: change or remove the email
+    - needs a code sent to the current email
+    - with a confirmed email, u can sign out of ur only device
+    - done when: u can change it, remove it, and sign out of ur only device
+- piece 9: ask for the email when starting fresh
+    - so it's set before a device gets lost or stolen
+    - done when: a new library asks for an email right away
