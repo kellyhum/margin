@@ -19,6 +19,10 @@ a bookmarks reading queue that picks what fits your free time
 
 ### backend server
 
+in `backend/.env`
+
+- `EMAIL_HMAC_KEY`: make one with `openssl rand -hex 32`. keep it the same, changing it breaks every saved recovery email
+
 in terminal 1
 
 - `docker compose up -d`

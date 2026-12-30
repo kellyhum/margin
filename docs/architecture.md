@@ -18,7 +18,7 @@ in summary, the core issue is that: saving a link doesn't mean i'll actually go 
 - "i have N min" -> get one link (or a few) that fits that time
 - automatically sort what's objective (type, length, site) and ask one tap for what's personal (why i saved it)
 - nothing gets deleted. the pile shrinks because i actually read it
-- no auth required. personal preference but i already have too many account logins -> device keys + a recovery code
+- no auth required. personal preference but i already have too many account logins -> device keys + a recovery email
 - upcoming picks work offline
 
 ### user workflows
@@ -106,3 +106,40 @@ in summary, the core issue is that: saving a link doesn't mean i'll actually go 
     - history
     - settings
     - iphone share link
+
+### recovery email
+
+> u already use margin but lost every signed in device -> type the email linked to ur library -> get a one-time link -> back in
+
+- pieces
+    - piece 1: add a recovery email (not confirmed yet)
+        - settings page: recovery email input
+        - users table: hmac of the email, when it was set, which device set it, when it was confirmed (empty for now)
+        - helper checks active devices: 1 device = store it, 2+ = store nothing and say "needs approval from another device"
+        - done when: 1 device saves an unconfirmed email, 2 devices shows the approval message
+    - piece 2: confirm it with an email link
+        - send a one-time link to the address (logged locally until deploy)
+        - the link opens a page with a confirm button -> marks the email confirmed
+        - done when: click the logged link -> settings shows the email as confirmed
+    - piece 3: approve it from another device (2+ devices)
+        - new table for waiting requests. keeps the real email so the popup can show it, deleted once approved or expired
+        - popup on the other devices: "<device name> wants to add <recovery email>" + approve button
+        - approving sends the confirm link from piece 2
+        - done when: add on device a -> approve on device b -> confirm link shows up in the log
+    - piece 4: ask for a recovery link
+        - welcome page: "recover with email" + email input
+        - new endpoint (rate limited): hmac the typed email, only match confirmed emails, send a one-time link that expires in minutes
+        - always says "check your email", whether it matched or not
+        - done when: known + unknown emails get the same message, only the known one logs a link
+    - piece 5: open the link -> new device
+        - the link opens a page with a device name input + button (email scanners open links, so opening it can't use it up)
+        - button -> uses up the link, makes a new device, gives that browser a token
+        - done when: a browser with no token gets back into the same library, and the link fails the second time
+    - piece 6: notify every device
+        - banner the next time each device opens margin, e.g. "recovery email added by <device name>"
+        - done when: add an email on device a -> banner shows on device b
+    - piece 7: change or remove the email
+        - confirm with the current email first (type it again, since only the hmac is stored)
+        - notifies every device (piece 6)
+        - allow signing out of ur only device once there's a confirmed email + update the settings text
+        - done when: change it, remove it, and sign out of the only device
